@@ -1,5 +1,3 @@
-"use client";
-
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { SkinRenderer } from '@noriskclient/nrc-skin-renderer/react';
@@ -9,19 +7,24 @@ import type { SnapshotCosmetic } from '@noriskclient/nrc-skin-renderer/snapshot'
 import { SkinViewer } from './SkinViewer';
 import { WebGLBoundary } from '../WebGLBoundary';
 import { isWebGLAvailable } from '@noriskclient/nrc-skin-renderer';
-import { useActiveSkinTexture } from '../../hooks/useActiveSkinTexture';
-import { useEquippedCosmetics } from '../../hooks/useEquippedCosmetics';
+import { useActiveSkinTexture, usePlayerSkinTexture } from '../../hooks/useActiveSkinTexture';
 import { useIdleEmote } from '../../hooks/useIdleEmote';
+import { useRedrawOnResize } from '../../hooks/useRedrawOnResize';
 import { useSelectedIcon } from '../../hooks/useSelectedIcon';
 import { useSkinPreview } from '../../hooks/useSkinPreview';
 import { useWindowFocus } from '../../hooks/useWindowFocus';
+import { useWornCosmetics } from '../../hooks/useWornCosmetics';
 import { useMinecraftAuthStore } from '../../store/minecraft-auth-store';
 import { useQualitySettingsStore } from '../../store/quality-settings-store';
 import { useThemeStore } from '../../store/useThemeStore';
+import { paintsOnCpu } from '../../utils/platform';
 
-const NO_ACCOUNT_SKIN_URL = "/skins/steve.png";
+const FALLBACK_SKIN_URL = "/skins/steve.png";
 const RIG_SHADOW = 'drop-shadow(5px 10px 5px rgba(0,0,0,0.75))';
+const LIVE_RIG_FPS = { low: 30, medium: 30, high: 60 };
 const NO_COSMETICS: SnapshotCosmetic[] = [];
+
+export const PLAY_RIG_OUTLINE = { strength: 4, thickness: 3, sensitivity: 0.1 };
 
 export const PLAYER_RIG_WIDTH = 225;
 export const PLAYER_RIG_HEIGHT = 450;
@@ -29,17 +32,16 @@ export const PLAYER_RIG_HEIGHT = 450;
 const CANVAS_WIDTH = 1040;
 const CANVAS_HEIGHT = 860;
 
-const canvasStyle: React.CSSProperties = {
+const canvasStyle = (scale: number): React.CSSProperties => ({
   position: "absolute",
   left: "50%",
   top: "50%",
   transform: "translate(-50%, -50%)",
-  width: `${CANVAS_WIDTH}px`,
-  height: `${CANVAS_HEIGHT}px`,
+  width: `${CANVAS_WIDTH * scale}px`,
+  height: `${CANVAS_HEIGHT * scale}px`,
   maxWidth: "none",
   pointerEvents: "none",
-  filter: RIG_SHADOW,
-};
+});
 
 const flatStyle: React.CSSProperties = {
   position: "absolute",
@@ -52,7 +54,9 @@ const flatStyle: React.CSSProperties = {
 
 interface PlayerRigProps {
   playerName: string | null | undefined;
+  playerId?: string;
   outline?: Partial<PromoOutlineConfig>;
+  scale?: number;
 }
 
 function useMinLoading(active: boolean, minMs: number): boolean {
@@ -72,34 +76,30 @@ function useMinLoading(active: boolean, minMs: number): boolean {
   return active || !done;
 }
 
-export function PlayerRig({ playerName, outline }: PlayerRigProps) {
+export function PlayerRig({ playerName, playerId, outline, scale = 1 }: PlayerRigProps) {
   const { t } = useTranslation();
+  const rigRef = useRef<HTMLDivElement>(null);
+  useRedrawOnResize(rigRef);
   const accentColor = useThemeStore((state) => state.accentColor);
   const activeAccount = useMinecraftAuthStore((state) => state.activeAccount);
-  const { textureUrl, variant, loading: skinLoading } = useActiveSkinTexture();
-  const { cosmetics: equippedCosmetics, loading: cosmeticsLoading } =
-    useEquippedCosmetics(activeAccount?.id);
-  const selectedIcon = useSelectedIcon(activeAccount?.id);
+  const shownId = playerId ?? activeAccount?.id;
+  const ownSkin = useActiveSkinTexture();
+  const otherSkin = usePlayerSkinTexture(playerId);
+  const { textureUrl, variant, loading: skinLoading } = playerId ? otherSkin : ownSkin;
+  const { cosmetics: wornCosmetics, loading: cosmeticsLoading } = useWornCosmetics(playerId);
+  const selectedIcon = useSelectedIcon(shownId);
   const idleEmote = useIdleEmote();
   const wants3d = useQualitySettingsStore((s) => s.cosmeticRenderer3d);
+  const qualityLevel = useQualitySettingsStore((s) => s.qualityLevel);
   const webglOk = isWebGLAvailable();
-  const animated = wants3d && webglOk;
+  const animated = wants3d && webglOk && !paintsOnCpu();
   const isWindowFocused = useWindowFocus();
-  const hasAccount = !!activeAccount;
+  const hasAccount = !!shownId;
   const loading = useMinLoading(
     hasAccount && (skinLoading || cosmeticsLoading),
     450,
   );
 
-  const equipped = useMemo(
-    () =>
-      equippedCosmetics.map((c) => ({
-        id: c.cosmeticId,
-        type: c.type,
-        urls: c.urls,
-      })),
-    [equippedCosmetics],
-  );
   const ownNametag = useMemo(
     () =>
       playerName
@@ -112,9 +112,10 @@ export function PlayerRig({ playerName, outline }: PlayerRigProps) {
     [playerName, selectedIcon.url, selectedIcon.plus],
   );
 
-  const rigTextureUrl = hasAccount ? textureUrl : NO_ACCOUNT_SKIN_URL;
-  const rigVariant = hasAccount ? variant : "slim";
-  const rigCosmetics = hasAccount ? equipped : NO_COSMETICS;
+  const ownsTexture = hasAccount && (textureUrl !== null || loading);
+  const rigTextureUrl = ownsTexture ? textureUrl : FALLBACK_SKIN_URL;
+  const rigVariant = ownsTexture ? variant : "slim";
+  const rigCosmetics = hasAccount ? wornCosmetics : NO_COSMETICS;
   const rigNametag = hasAccount
     ? ownNametag
     : { text: t('auth.noAccountNametag') };
@@ -139,16 +140,17 @@ export function PlayerRig({ playerName, outline }: PlayerRigProps) {
       width={webglOk ? CANVAS_WIDTH : PLAYER_RIG_WIDTH}
       height={webglOk ? CANVAS_HEIGHT : PLAYER_RIG_HEIGHT}
       className="bg-transparent"
-      style={webglOk ? canvasStyle : flatStyle}
+      style={webglOk ? { ...canvasStyle(scale), filter: RIG_SHADOW } : flatStyle}
     />
   );
 
   return (
     <div
+      ref={rigRef}
       className="relative flex-shrink-0"
       style={{
-        width: `${PLAYER_RIG_WIDTH}px`,
-        height: `${PLAYER_RIG_HEIGHT}px`,
+        width: `${PLAYER_RIG_WIDTH * scale}px`,
+        height: `${PLAYER_RIG_HEIGHT * scale}px`,
       }}
     >
       {animated ? (
@@ -165,11 +167,11 @@ export function PlayerRig({ playerName, outline }: PlayerRigProps) {
           nametag={rigNametag}
           loading={loading}
           paused={!isWindowFocused}
-          fps={60}
+          fps={LIVE_RIG_FPS[qualityLevel]}
           maxDpr={1.5}
           skeletonColor={accentColor.value}
-          className="bg-transparent"
-          style={canvasStyle}
+          className="bg-transparent [&_canvas]:!h-full [&_canvas]:!w-full"
+          style={canvasStyle(scale)}
         />
         </WebGLBoundary>
       ) : stillUrl ? (

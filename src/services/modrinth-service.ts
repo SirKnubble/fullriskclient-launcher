@@ -1,29 +1,30 @@
 import type {
-  ModrinthAllVersionsResult,
-  ModrinthBulkUpdateRequestBody,
-  ModrinthCategory,
-  ModrinthGameVersion,
-  ModrinthLoader,
   ModrinthProject,
-  ModrinthProjectContext,
   ModrinthProjectType,
-  ModrinthSearchHit,
   ModrinthSearchResponse,
   ModrinthSortType,
   ModrinthVersion,
   ModrinthTags,
   ModrinthTeamMember,
 } from "../types/modrinth";
-import type {
-  UnifiedModVersionsParams,
-  UnifiedVersionResponse,
-} from "../types/unified";
 import type { CacheBehaviour } from "../types/profile";
 import { invoke } from "@tauri-apps/api/core";
 
 let inFlightTags: Promise<ModrinthTags> | null = null;
 
 export class ModrinthService {
+  static async getModrinthCategories() {
+    return (await this.getModrinthTags()).categories;
+  }
+
+  static async getModrinthGameVersions() {
+    return (await this.getModrinthTags()).game_versions;
+  }
+
+  static async getModrinthLoaders() {
+    return (await this.getModrinthTags()).loaders;
+  }
+
   static async searchProjects(
     query: string,
     projectType: ModrinthProjectType,
@@ -50,20 +51,6 @@ export class ModrinthService {
     });
   }
 
-  static async searchMods(
-    query: string,
-    gameVersion?: string,
-    loader?: string,
-    limit = 20,
-  ): Promise<ModrinthSearchHit[]> {
-    return invoke<ModrinthSearchHit[]>("search_modrinth_mods", {
-      query,
-      gameVersion,
-      loader,
-      limit,
-    });
-  }
-
   static async getModVersions(
     projectIdOrSlug: string,
     loaders?: string[],
@@ -76,17 +63,6 @@ export class ModrinthService {
       gameVersions,
       cacheBehaviour,
     });
-  }
-
-  static async getAllVersionsForContexts(
-    contexts: ModrinthProjectContext[],
-  ): Promise<ModrinthAllVersionsResult[]> {
-    return invoke<ModrinthAllVersionsResult[]>(
-      "get_all_modrinth_versions_for_contexts",
-      {
-        contexts,
-      },
-    );
   }
 
   static async getProjectDetails(
@@ -106,14 +82,6 @@ export class ModrinthService {
     return invoke<ModrinthTeamMember[]>("get_modrinth_project_members", {
       projectIdOrSlug,
       cacheBehaviour,
-    });
-  }
-
-  static async checkUpdates(
-    request: ModrinthBulkUpdateRequestBody,
-  ): Promise<Record<string, ModrinthVersion>> {
-    return invoke<Record<string, ModrinthVersion>>("check_modrinth_updates", {
-      request,
     });
   }
 
@@ -141,63 +109,16 @@ export class ModrinthService {
     cacheBehaviour?: CacheBehaviour,
   ): Promise<ModrinthTags> {
     if (cacheBehaviour) {
-      return invoke<ModrinthTags>("get_modrinth_tags_command", {
-        cacheBehaviour,
-      });
+      return invoke<ModrinthTags>("get_modrinth_tags_command", { cacheBehaviour });
     }
 
     if (!inFlightTags) {
-      inFlightTags = invoke<ModrinthTags>(
-        "get_modrinth_tags_command",
-        {},
-      ).finally(() => {
-        inFlightTags = null;
-      });
+      inFlightTags = invoke<ModrinthTags>("get_modrinth_tags_command", {}).finally(
+        () => {
+          inFlightTags = null;
+        },
+      );
     }
     return inFlightTags;
-  }
-
-  static async getModrinthCategories(
-    cacheBehaviour?: CacheBehaviour,
-  ): Promise<ModrinthCategory[]> {
-    const tags = await this.getModrinthTags(cacheBehaviour);
-    return tags.categories;
-  }
-
-  static async getModrinthLoaders(
-    cacheBehaviour?: CacheBehaviour,
-  ): Promise<ModrinthLoader[]> {
-    const tags = await this.getModrinthTags(cacheBehaviour);
-    return tags.loaders;
-  }
-
-  static async getModrinthGameVersions(
-    cacheBehaviour?: CacheBehaviour,
-  ): Promise<ModrinthGameVersion[]> {
-    const tags = await this.getModrinthTags(cacheBehaviour);
-    return tags.game_versions;
-  }
-
-  static async getVersionsByHashes(
-    hashes: string[],
-    cacheBehaviour?: CacheBehaviour,
-  ): Promise<Record<string, ModrinthVersion>> {
-    // The backend command `get_modrinth_versions_by_hashes` implicitly uses "sha1"
-    return invoke<Record<string, ModrinthVersion>>(
-      "get_modrinth_versions_by_hashes",
-      {
-        hashes,
-        cacheBehaviour,
-        // hashAlgorithm: "sha1", // Not needed as backend command defaults/is specific to sha1
-      },
-    );
-  }
-
-  static async getModVersionsUnified(
-    params: UnifiedModVersionsParams,
-  ): Promise<UnifiedVersionResponse> {
-    return invoke<UnifiedVersionResponse>("get_mod_versions_unified_command", {
-      params,
-    });
   }
 }

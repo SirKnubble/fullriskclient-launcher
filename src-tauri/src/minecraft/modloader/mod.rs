@@ -1,6 +1,7 @@
 pub mod fabric_installer;
 pub mod forge_installer;
 pub mod neoforge_installer;
+pub mod patched_jar;
 pub mod quilt_installer;
 
 use crate::error::Result;
@@ -8,6 +9,7 @@ use crate::minecraft::api::fabric_api::FabricApi;
 use crate::minecraft::api::forge_api::ForgeApi;
 use crate::minecraft::api::neo_forge_api::NeoForgeApi;
 use crate::minecraft::api::quilt_api::QuiltApi;
+use crate::minecraft::downloads::mod_resolver::TargetMod;
 use crate::state::profile_state::{ModLoader, Profile};
 use crate::integrations::norisk_packs::NoriskModpacksConfig;
 use async_trait::async_trait;
@@ -18,6 +20,8 @@ use neoforge_installer::NeoForgeInstaller;
 use quilt_installer::QuiltInstaller;
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
+
+pub const LATEST_LOADER_VERSION: &str = "latest";
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ResolvedLoaderVersion {
@@ -37,6 +41,26 @@ pub enum LoaderVersionReason {
 pub struct ModloaderFactory;
 
 impl ModloaderFactory {
+    /// New per-loader map takes precedence over the legacy single-slot
+    /// `overwrite_loader_version`. The legacy fallback is only consulted
+    /// when the map is entirely empty — a "virgin" old profile that no
+    /// new-code write has touched. Once any entry lands in the map, the
+    /// legacy field is treated as stale (it may have been written for a
+    /// different loader and we can't know which).
+    pub fn user_overwrite(profile: &Profile) -> Option<&str> {
+        if !profile.settings.use_overwrite_loader_version {
+            return None;
+        }
+        let version = match profile.settings.overwrite_loader_versions.get(profile.loader.as_str()) {
+            Some(v) => Some(v),
+            None if profile.settings.overwrite_loader_versions.is_empty() => {
+                profile.settings.overwrite_loader_version.as_ref()
+            }
+            None => None,
+        };
+        version.map(String::as_str).filter(|v| !v.is_empty())
+    }
+
     /// Resolves the loader version to use for a profile, considering Norisk pack policies and user overrides
     pub async fn resolve_loader_version(
         profile: &Profile,
@@ -51,89 +75,29 @@ impl ModloaderFactory {
         }
 
         // 1. Check for user overwrite first (highest priority).
-        //
-        // New per-loader map takes precedence over the legacy single-slot
-        // `overwrite_loader_version`. The legacy fallback is only consulted
-        // when the map is entirely empty — a "virgin" old profile that no
-        // new-code write has touched. Once any entry lands in the map, the
-        // legacy field is treated as stale (it may have been written for a
-        // different loader and we can't know which).
-        if profile.settings.use_overwrite_loader_version {
-            let loader_key = profile.loader.as_str();
-            if let Some(v) = profile.settings.overwrite_loader_versions.get(loader_key) {
-                if !v.is_empty() {
-                    return ResolvedLoaderVersion {
-                        version: Some(v.clone()),
-                        reason: LoaderVersionReason::UserOverwrite,
-                    };
-                }
-            } else if profile.settings.overwrite_loader_versions.is_empty() {
-                if let Some(v) = &profile.settings.overwrite_loader_version {
-                    if !v.is_empty() {
-                        return ResolvedLoaderVersion {
-                            version: Some(v.clone()),
-                            reason: LoaderVersionReason::UserOverwrite,
-                        };
-                    }
-                }
+        if let Some(overwrite) = Self::user_overwrite(profile) {
+            let version = if overwrite == LATEST_LOADER_VERSION {
+                Self::fetch_latest_from_api(&profile.loader, minecraft_version, true).await
+            } else {
+                Some(overwrite.to_string())
+            };
+            if let Some(version) = version {
+                return ResolvedLoaderVersion {
+                    version: Some(version),
+                    reason: LoaderVersionReason::UserOverwrite,
+                };
             }
         }
 
         // 2. Check for Norisk pack policy (honors rollout alias)
         if let Some(selected_pack_id) = profile.effective_norisk_pack_id().await {
             if let Some(config) = norisk_pack_config {
-                if let Ok(resolved_pack) = config.get_resolved_pack_definition(&selected_pack_id) {
-                    if let Some(policy) = &resolved_pack.loader_policy {
-                        let loader_key = profile.loader.as_str();
-                        let mut resolved_version: Option<String> = None;
-                        
-                        // Helper to read version from a loader map
-                        let get_ver = |m: &std::collections::HashMap<String, crate::integrations::norisk_packs::LoaderSpec>| {
-                            m.get(loader_key).and_then(|s| s.version.clone())
+                if let Ok(Some(policy)) = config.loader_policy(&selected_pack_id) {
+                    if let Some(version) = policy.version_for(minecraft_version, profile.loader.as_str()) {
+                        return ResolvedLoaderVersion {
+                            version: Some(version),
+                            reason: LoaderVersionReason::NoriskPack,
                         };
-                        
-                        // 1) Exact MC version match
-                        if let Some(loader_map) = policy.by_minecraft.get(minecraft_version) {
-                            resolved_version = get_ver(loader_map);
-                        }
-                        
-                        // 2) Wildcard pattern like "1.21.*"
-                        if resolved_version.is_none() {
-                            for (pat, loader_map) in &policy.by_minecraft {
-                                if pat.ends_with(".*") {
-                                    let prefix = &pat[..pat.len() - 2];
-                                    if minecraft_version.starts_with(prefix) {
-                                        resolved_version = get_ver(loader_map);
-                                        if resolved_version.is_some() { break; }
-                                    }
-                                }
-                            }
-                        }
-                        
-                        // 3) Prefix match (e.g., "1.21")
-                        if resolved_version.is_none() {
-                            for (pat, loader_map) in &policy.by_minecraft {
-                                if !pat.ends_with(".*") && minecraft_version.starts_with(pat) {
-                                    resolved_version = get_ver(loader_map);
-                                    if resolved_version.is_some() { break; }
-                                }
-                            }
-                        }
-                        
-                        // 4) Default fallback
-                        if resolved_version.is_none() {
-                            resolved_version = policy
-                                .default
-                                .get(loader_key)
-                                .and_then(|s| s.version.clone());
-                        }
-
-                        if let Some(version) = resolved_version {
-                            return ResolvedLoaderVersion {
-                                version: Some(version),
-                                reason: LoaderVersionReason::NoriskPack,
-                            };
-                        }
                     }
                 }
             }
@@ -155,7 +119,7 @@ impl ModloaderFactory {
         // ProfileDefault because this is "what the system picked for you"
         // with no explicit override involved. Network failures fall through
         // to NotResolved.
-        if let Some(auto) = Self::fetch_latest_from_api(&profile.loader, minecraft_version).await {
+        if let Some(auto) = Self::fetch_latest_from_api(&profile.loader, minecraft_version, false).await {
             return ResolvedLoaderVersion {
                 version: Some(auto),
                 reason: LoaderVersionReason::ProfileDefault,
@@ -176,9 +140,14 @@ impl ModloaderFactory {
     async fn fetch_latest_from_api(
         loader: &ModLoader,
         mc_version: &str,
+        prefer_stable: bool,
     ) -> Option<String> {
         match Self::list_loader_versions(loader, mc_version).await {
-            Ok(list) => list.into_iter().next(),
+            Ok(list) => list
+                .iter()
+                .find(|v| prefer_stable && v.ends_with(" (stable)"))
+                .or(list.first())
+                .cloned(),
             Err(e) => {
                 warn!("Auto-resolve {}: {}", loader.as_str(), e);
                 None
@@ -220,19 +189,6 @@ impl ModloaderFactory {
                 .get_versions_for_minecraft(mc_version),
             ModLoader::Vanilla => Vec::new(),
         })
-    }
-
-    pub fn create_installer(
-        modloader: &ModLoader,
-        java_path: PathBuf,
-    ) -> Box<dyn ModloaderInstaller> {
-        match modloader {
-            ModLoader::Fabric => Box::new(FabricInstaller::new()),
-            ModLoader::Quilt => Box::new(QuiltInstaller::new()),
-            ModLoader::Forge => Box::new(ForgeInstaller::new(java_path)),
-            ModLoader::NeoForge => Box::new(NeoForgeInstaller::new(java_path)),
-            ModLoader::Vanilla => Box::new(VanillaInstaller),
-        }
     }
 
     pub fn create_installer_with_config(
@@ -299,6 +255,7 @@ impl ModloaderInstaller for FabricInstaller {
             game_args: None,
             minecraft_arguments: None,
             custom_client_path: None,
+            copied_mods: Vec::new(),
         })
     }
 }
@@ -331,6 +288,7 @@ impl ModloaderInstaller for QuiltInstaller {
             game_args: None,
             minecraft_arguments: None,
             custom_client_path: None,
+            copied_mods: Vec::new(),
         })
     }
 }
@@ -347,6 +305,7 @@ impl ModloaderInstaller for ForgeInstaller {
             game_args: Some(result.game_args),
             minecraft_arguments: result.minecraft_arguments,
             custom_client_path: result.custom_client_path,
+            copied_mods: result.copied_mods,
         })
     }
 }
@@ -363,6 +322,7 @@ impl ModloaderInstaller for NeoForgeInstaller {
             game_args: Some(result.game_args),
             minecraft_arguments: result.minecraft_arguments,
             custom_client_path: result.custom_client_path,
+            copied_mods: Vec::new(),
         })
     }
 }
@@ -384,6 +344,7 @@ impl ModloaderInstaller for VanillaInstaller {
             game_args: None,
             minecraft_arguments: None,
             custom_client_path: None,
+            copied_mods: Vec::new(),
         })
     }
 }
@@ -395,4 +356,5 @@ pub struct ModloaderInstallResult {
     pub game_args: Option<Vec<String>>,
     pub minecraft_arguments: Option<String>,
     pub custom_client_path: Option<PathBuf>,
+    pub copied_mods: Vec<TargetMod>,
 }

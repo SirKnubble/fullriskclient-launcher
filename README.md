@@ -1,58 +1,38 @@
-# FullRiskClient Launcher
-
-[![Latest Build](https://img.shields.io/github/actions/workflow/status/SirKnubble/fullriskclient-launcher/build.yml?event=push&label=latest%20release%20build)](https://github.com/SirKnubble/fullriskclient-launcher/actions/workflows/build.yml)
-[![Latest Release](https://img.shields.io/github/v/release/SirKnubble/fullriskclient-launcher?label=latest%20release)](https://github.com/SirKnubble/fullriskclient-launcher/releases/latest)
-[![Total Downloads](https://img.shields.io/github/downloads/sirknubble/fullriskclient-launcher/total)](https://img.shields.io/github/downloads/sirknubble/fullriskclient-launcher/total)
+## Issues
 
 If you notice any bugs or missing features, you can let us know by opening an issue [here](https://norisk.gg/issues).
 
-This Repository includes all bugfixes and suggested features of NoRiskClient/issues by @SirKnubble, aswell as the custom servers feature, better performance & FullRisk Theme in Launcher Settings, which is based on an overhaul of the original NoRiskClient look by @TimLohrer.
+## License
+This code is originally forked and still uses a small amount of code from [LiquidLauncher](https://github.com/CCBlueX/LiquidLauncher).
 
-I´m using this version myself rather than the original, so hopefully there won´t be any data loss while using. 🙏
+Therefore, this project is also subject to the [GNU General Public License v3.0](LICENSE). This does only apply for source code located directly in this clean repository. During the development and compilation process, additional source code may be used to which we have obtained no rights. Such code is not covered by the GPL license.
+This project entirely or partially for free and even commercially. However, please consider the following:
 
-<3
+- **You must disclose the source code of your modified work and the source code you took from this project. This means you are not allowed to use code from this project (even partially) in a closed-source (or even obfuscated) application.**
+- **Your modified application must also be licensed under the GPL** 
 
-<img width="1600" height="1000" alt="Launcher Preview (Fullrisk Theme)" src="https://github.com/user-attachments/assets/d79e05cd-0f7a-4a87-a652-21c5ba17abea" />
-
-
-
-## Downloads
-
-All links point to the newest GitHub release.
-
-| OS                   |    Support    | Download                                                                                                                                                                                                                                                                                                                                                                         |
-| -------------------- | :-----------: | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Windows 10/11        | :green_heart: | [Installer (.exe)](https://github.com/SirKnubble/fullriskclient-launcher/releases/latest/download/FullriskLauncher-Windows-Setup.exe) / [Standalone (.exe)](https://github.com/SirKnubble/fullriskclient-launcher/releases/latest/download/FullriskLauncher-Windows-Standalone.exe)                                                                                              |
-| Linux x64            | :green_heart: | [AppImage](https://github.com/SirKnubble/fullriskclient-launcher/releases/latest/download/FullriskLauncher-Linux.AppImage) / [Debian package (.deb)](https://github.com/SirKnubble/fullriskclient-launcher/releases/latest/download/FullriskLauncher-Linux.deb)                                                                                                                  |
-| macOS Apple Silicon  | :green_heart: | [Disk image (.dmg)](https://github.com/SirKnubble/fullriskclient-launcher/releases/latest/download/FullriskLauncher-macOS-arm64.dmg)                                                                                                                                                                                                                                             |
-| macOS Intel          | :green_heart: | [Disk image (.dmg)](https://github.com/SirKnubble/fullriskclient-launcher/releases/latest/download/FullriskLauncher-macOS-x86_64.dmg)                                                                                                                                                                                                                                            |
-| Other Linux Packages |      🚧       | Flatpak / [Snap package](https://github.com/SirKnubble/fullriskclient-launcher/blob/fullrisk/packaging/snap/snapcraft.yaml) / [RPM package (.rpm)](https://github.com/SirKnubble/fullriskclient-launcher/releases/latest/download/FullriskLauncher-Linux.rpm) / [AUR package (arch)](https://github.com/SirKnubble/fullriskclient-launcher/blob/fullrisk/packaging/aur/PKGBUILD) |
+Do the above and share your source code with everyone; just like we do.
 
 ## Compile it yourself!
 
 ### Prerequisites
-
-- **Node.js** (v18 or higher) - [Download here](https://nodejs.org/en/download)
+- **Node.js** (v20.19 or higher) - [Download here](https://nodejs.org/en/download)
 - **Rust** (latest stable) - [Install here](https://www.rust-lang.org/tools/install)
 - **Yarn** package manager - `npm install -g yarn`
 
 ### Setup Instructions
-
 1. Clone the repository:
-
    ```bash
    git clone --recurse-submodules https://github.com/NoRiskClient/noriskclient-launcher
    cd noriskclient-launcher
    ```
 
 2. Install dependencies:
-
    ```bash
    yarn install
    ```
 
 3. Start development mode:
-
    ```bash
    yarn tauri dev
    ```
@@ -62,6 +42,25 @@ All links point to the newest GitHub release.
    yarn tauri build
    ```
 
-## Disclaimer
+### Local backend
+Debug builds can talk to a locally running backend instead of production/staging:
+```bash
+NRC_API_BASE=http://127.0.0.1:47180/api/v1 yarn tauri dev
+```
+`NRC_API_BASE_<SERVICE>` points a single service (first path segment, e.g. `LAUNCHER`, `MCREAL`, `COSMETICS`, `CORE`, `FRIENDS`, `PAYBACK`) at another base and wins over `NRC_API_BASE`; every other service stays on production/staging:
+```bash
+NRC_API_BASE_COSMETICS=http://127.0.0.1:8083/api/v1 NRC_API_BASE_LAUNCHER=http://127.0.0.1:<port>/api/v1 yarn tauri dev
+```
+Each environment signs device tokens with its own `DEVICE_JWT_SECRET`, so a service you run locally only accepts tokens from a local launcher-backend: override `LAUNCHER` together with the service you test. Authenticated calls to the remaining prod services will then return 401, public ones keep working.
 
-This project is not affiliated, associated, endorsed by, or in any way connected to FullRisk.
+`NRC_WS_BASE` sets the live websocket base (default: derived from the resolved HTTP base of the `launcher`/`mobile` service). Active overrides are logged at startup. Release builds ignore these variables.
+
+### Skipping the first-start questions
+Automated tests in a fresh installation can start without the terms, analytics, welcome and ads questions:
+```bash
+NRC_LAUNCHER_DIR=/tmp/nrc-launcher NRC_SKIP_FIRST_RUN=1 yarn tauri dev
+```
+Nothing is accepted or stored, so analytics and ads stay off. It only works together with an absolute `NRC_LAUNCHER_DIR`; release builds ignore both variables.
+
+## Contributing
+We appreciate contributions. So if you want to support us, feel free to make changes to NoRisk source code and submit a pull request.

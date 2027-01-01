@@ -1,5 +1,3 @@
-"use client";
-
 import { useEffect, useRef } from "react";
 import { useThemeStore } from "../../store/useThemeStore";
 import { useQualitySettingsStore } from "../../store/quality-settings-store";
@@ -94,6 +92,7 @@ export function NebulaParticles({
       canvas.width = rect.width * dpr;
       canvas.height = rect.height * dpr;
       ctx.scale(dpr, dpr);
+      if (!shouldAnimate) staticFrameRenderedRef.current = false;
 
       if (particlesRef.current.length === 0) {
         initParticles();
@@ -325,7 +324,13 @@ export function NebulaParticles({
       });
     };
 
-    window.addEventListener("resize", resize);
+    const onResize = () => {
+      resize();
+      if (shouldAnimate) return;
+      cancelAnimationFrame(animationFrameIdRef.current);
+      animationFrameIdRef.current = requestAnimationFrame(renderParticles);
+    };
+    window.addEventListener("resize", onResize);
     resize();
     
     // Start animation or render static frame
@@ -333,7 +338,7 @@ export function NebulaParticles({
 
     return () => {
       observer.disconnect();
-      window.removeEventListener("resize", resize);
+      window.removeEventListener("resize", onResize);
 
       if (animationFrameIdRef.current) {
         cancelAnimationFrame(animationFrameIdRef.current);

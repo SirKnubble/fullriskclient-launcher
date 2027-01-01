@@ -4,7 +4,7 @@ use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 use tokio::sync::{OnceCell, RwLock};
 
-const DEFAULT_FALLBACK_PACK_ID: &str = "norisk-stable";
+const DEFAULT_FALLBACK_PACK_ID: &str = "norisk-prod";
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PackFallbackConfig {
@@ -39,9 +39,4 @@ pub async fn set_pack_fallback_config(config: PackFallbackConfig) -> Result<(), 
     );
     *storage().await.write().await = config;
     Ok(())
-}
-
-#[tauri::command]
-pub async fn get_pack_fallback_config() -> Result<PackFallbackConfig, CommandError> {
-    Ok(storage().await.read().await.clone())
 }

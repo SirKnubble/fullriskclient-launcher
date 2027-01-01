@@ -1,9 +1,8 @@
-"use client";
-
 import { useEffect, useRef } from "react";
 import { useThemeStore } from "../../store/useThemeStore";
 import { useQualitySettingsStore } from "../../store/quality-settings-store";
 import { useWindowFocus } from "../../hooks/useWindowFocus";
+import { createBackgroundFrameGate } from "../../lib/frame-gate";
 
 interface NebulaGridProps {
   opacity?: number;
@@ -47,6 +46,9 @@ export function NebulaGrid({
     const qualityMultiplier =
       qualityLevel === "low" ? 0.5 : qualityLevel === "high" ? 1.5 : 1;
     const adjustedSpeed = speed * qualityMultiplier;
+    const isFrameDue = createBackgroundFrameGate(
+      qualityLevel === "potato" ? "low" : qualityLevel,
+    );
     const adjustedGridSize =
       qualityLevel === "low"
         ? gridSize * 1.5
@@ -69,13 +71,19 @@ export function NebulaGrid({
 
     const resize = () => {
       const { width, height } = canvas.getBoundingClientRect();
-      const dpr = window.devicePixelRatio || 1;
+      const dpr = Math.min(window.devicePixelRatio || 1, 2);
       canvas.width = width * dpr;
       canvas.height = height * dpr;
       ctx.scale(dpr, dpr);
+      staticFrameRenderedRef.current = false;
     };
 
     const renderGrid = (timestamp?: number) => {
+      if (shouldAnimate) {
+        animationFrameId = requestAnimationFrame(renderGrid);
+        if (timestamp && !isFrameDue(timestamp)) return;
+      }
+
       // Initialize animation start time on first run
       if (timestamp && animationStartTimeRef.current === 0) {
         animationStartTimeRef.current = timestamp;
@@ -219,21 +227,20 @@ export function NebulaGrid({
           ctx.fill();
         }
       }
-
-      // Only continue animation if should animate
-      if (shouldAnimate) {
-        animationFrameId = requestAnimationFrame(renderGrid);
-      }
     };
 
-    window.addEventListener("resize", resize);
+    const onResize = () => {
+      resize();
+      if (!shouldAnimate) renderGrid();
+    };
+    window.addEventListener("resize", onResize);
     resize();
     
     // Start animation or render static frame
     renderGrid();
 
     return () => {
-      window.removeEventListener("resize", resize);
+      window.removeEventListener("resize", onResize);
       cancelAnimationFrame(animationFrameId);
     };
   }, [accentColor.value, opacity, speed, gridSize, qualityLevel, shouldAnimate]);

@@ -6,13 +6,14 @@ use crate::integrations::curseforge::{
 use crate::state::profile_state::{ModLoader, ModSource, Profile};
 use crate::state::state_manager::State;
 use crate::utils::export_utils::{
-    collect_export_entries, locate_mod_jar, mod_file_name, resolve_export_loader_version,
-    write_export_archive, OVERRIDES_DIR_NAME,
+    collect_export_entries, download_missing_jars, locate_mod_jar, mod_file_name,
+    resolve_export_loader_version, write_export_archive, write_pack_unless_missing,
+    PackExportOutcome, DISABLED_SUFFIX, OVERRIDES_DIR_NAME,
 };
 use crate::utils::hash_utils;
 use futures::future::join_all;
 use log::{info, warn};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use tokio::fs;
 use uuid::Uuid;
@@ -39,7 +40,8 @@ pub async fn export_profile_to_curseforge(
     output_path: PathBuf,
     include_files: Option<Vec<PathBuf>>,
     version: Option<String>,
-) -> Result<PathBuf> {
+    allow_missing_mods: bool,
+) -> Result<PackExportOutcome> {
     info!("Exporting profile {} to CurseForge zip", profile_id);
 
     let state = State::get().await?;
@@ -53,7 +55,7 @@ pub async fn export_profile_to_curseforge(
     let (index_entries, bundled_mod_filenames, indexed_mod_filenames) =
         build_index_entries(&state, &profile, &instance_path).await?;
 
-    let entries = collect_export_entries(
+    let (entries, missing_mods) = collect_export_entries(
         &state,
         &profile,
         &instance_path,
@@ -80,7 +82,7 @@ pub async fn export_profile_to_curseforge(
             .map(|entry| CurseForgeManifestFile {
                 project_id: entry.project_id,
                 file_id: entry.file_id,
-                required: true,
+                required: !entry.file_name.ends_with(DISABLED_SUFFIX),
             })
             .collect(),
         overrides: Some(OVERRIDES_DIR_NAME.to_string()),
@@ -89,23 +91,22 @@ pub async fn export_profile_to_curseforge(
     let manifest_json = serde_json::to_vec_pretty(&manifest)?;
     let modlist = render_modlist(&index_entries).into_bytes();
 
-    write_export_archive(
-        &state,
-        profile_id,
-        &output_path,
-        entries,
-        vec![
-            (MANIFEST_FILE_NAME.to_string(), manifest_json),
-            (MODLIST_FILE_NAME.to_string(), modlist),
-        ],
+    write_pack_unless_missing(
+        output_path.clone(),
+        missing_mods,
+        allow_missing_mods,
+        write_export_archive(
+            &state,
+            profile_id,
+            &output_path,
+            entries,
+            vec![
+                (MANIFEST_FILE_NAME.to_string(), manifest_json),
+                (MODLIST_FILE_NAME.to_string(), modlist),
+            ],
+        ),
     )
-    .await?;
-
-    info!(
-        "Successfully exported profile to: {}",
-        output_path.display()
-    );
-    Ok(output_path)
+    .await
 }
 
 async fn build_mod_loaders(
@@ -145,7 +146,7 @@ async fn build_index_entries(
     let mut bundled: Vec<String> = Vec::new();
     let mut candidates: Vec<(String, Option<String>)> = Vec::new();
 
-    for mod_info in profile.mods.iter().filter(|m| m.enabled) {
+    for mod_info in &profile.mods {
         let Some(filename) = mod_file_name(mod_info) else {
             continue;
         };
@@ -186,6 +187,9 @@ async fn build_index_entries(
         }
     }
 
+    let candidate_names: Vec<String> = candidates.iter().map(|(name, _)| name.clone()).collect();
+    download_missing_jars(state, profile, instance_path, &candidate_names).await;
+
     resolve_candidates_via_fingerprint(
         state,
         profile,
@@ -199,18 +203,8 @@ async fn build_index_entries(
     let mut claimed_filenames: HashSet<String> =
         entries.iter().map(|entry| entry.file_name.clone()).collect();
 
-    let mut seen_projects: HashSet<u32> = HashSet::new();
-    entries.retain(|entry| {
-        if seen_projects.insert(entry.project_id) {
-            true
-        } else {
-            warn!(
-                "Dropping duplicate CurseForge project {} ({})",
-                entry.project_id, entry.file_name
-            );
-            false
-        }
-    });
+    let (entries, repeated) = split_repeated_projects(entries);
+    bundled.extend(repeated);
 
     claimed_filenames.retain(|name| !bundled.iter().any(|bundled_name| bundled_name == name));
 
@@ -220,6 +214,26 @@ async fn build_index_entries(
         bundled.len()
     );
     Ok((entries, bundled, claimed_filenames))
+}
+
+pub fn split_repeated_projects(mut entries: Vec<IndexEntry>) -> (Vec<IndexEntry>, Vec<String>) {
+    entries.sort_by_key(|entry| entry.file_name.ends_with(DISABLED_SUFFIX));
+
+    let mut file_by_project: HashMap<u32, u32> = HashMap::new();
+    let mut repeated: Vec<String> = Vec::new();
+    entries.retain(|entry| match file_by_project.get(&entry.project_id) {
+        None => {
+            file_by_project.insert(entry.project_id, entry.file_id);
+            true
+        }
+        Some(file_id) => {
+            if *file_id != entry.file_id {
+                repeated.push(entry.file_name.clone());
+            }
+            false
+        }
+    });
+    (entries, repeated)
 }
 
 async fn resolve_candidates_via_fingerprint(

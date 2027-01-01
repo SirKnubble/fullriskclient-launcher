@@ -1,12 +1,12 @@
 use crate::error::{AppError, Result};
 use crate::integrations::lenient;
-use futures::future::join_all;
-use log::{self, error, info};
+use log;
 use reqwest;
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
 use serde_json;
 use std::collections::HashMap;
 
+use crate::utils::file_names::is_sources_jar;
 use crate::utils::string_utils::safe_truncate;
 
 // Base URL for Modrinth API v2
@@ -84,7 +84,7 @@ pub struct ModrinthVersion {
     pub game_versions: Vec<String>,            // Compatible game versions
     pub version_type: ModrinthVersionType,     // alpha, beta, release
     pub loaders: Vec<String>,                  // Compatible loaders
-    #[serde(default, deserialize_with = "lenient::vec")]
+    #[serde(default, deserialize_with = "files_with_playable_primary")]
     pub files: Vec<ModrinthFile>,              // Files associated with this version
     pub date_published: String,                // ISO 8601 timestamp
     #[serde(default)]
@@ -124,6 +124,29 @@ pub struct ModrinthFile {
     pub primary: bool,             // Whether this is the primary file for the version
     pub size: u64,                 // File size in bytes
     pub file_type: Option<String>, // Type of file (e.g., "required-resource-pack", null if main mod file)
+}
+
+fn files_with_playable_primary<'de, D: Deserializer<'de>>(
+    deserializer: D,
+) -> std::result::Result<Vec<ModrinthFile>, D::Error> {
+    let mut files: Vec<ModrinthFile> = lenient::vec(deserializer)?;
+    let picked = files.iter().find(|file| file.primary).or(files.first());
+    if picked.is_some_and(|file| is_sources_jar(&file.filename)) {
+        if let Some(playable) = files.iter().position(|file| is_playable_jar(&file.filename)) {
+            for (index, file) in files.iter_mut().enumerate() {
+                file.primary = index == playable;
+            }
+        }
+    }
+    Ok(files)
+}
+
+fn is_playable_jar(file_name: &str) -> bool {
+    let name = file_name.to_ascii_lowercase();
+    name.ends_with(".jar")
+        && !["-sources.jar", "-javadoc.jar", "-dev.jar"]
+            .iter()
+            .any(|suffix| name.ends_with(suffix))
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone)]
@@ -292,16 +315,6 @@ pub struct ModrinthUser {
     pub role: Option<String>, // User's site-wide role, not team role
 }
 // --- End Structures for Team Members ---
-
-// NEUE Struktur für den Input der Bulk-Abfrage
-#[derive(Serialize, Deserialize, Debug, Clone, Eq, PartialEq, Hash)]
-pub struct ModrinthProjectContext {
-    pub project_id: String, // Modrinth Project ID (oder Slug)
-    pub loader: String,     // Der spezifische Loader-Filter für dieses Projekt
-    pub game_version: String, // Die spezifische Game-Version für dieses Projekt
-                            // Optional: Könnte man erweitern, z.B. um die aktuell installierte version_id für direkten Vergleich
-                            // pub current_version_id: Option<String>,
-}
 
 // Enum for project types
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
@@ -491,30 +504,6 @@ pub async fn search_projects(
         .map_err(|e| AppError::Other(format!("Failed to parse Modrinth response: {}", e)))
 }
 
-// Keep the old function for backward compatibility
-pub async fn search_mods(
-    query: String,
-    game_version: Option<String>,
-    loader: Option<String>,
-    limit: Option<u32>,
-) -> Result<Vec<ModrinthSearchHit>> {
-    let result = search_projects(
-        query,
-        ModrinthProjectType::Mod,
-        game_version,
-        loader,
-        limit,
-        None,
-        None,
-        None,
-        None,
-        None,
-    )
-    .await?;
-
-    Ok(result.hits)
-}
-
 // Function to get versions for a specific Modrinth project
 pub async fn get_mod_versions(
     project_id_or_slug: String,
@@ -636,143 +625,6 @@ pub async fn get_version_details(version_id: String) -> Result<ModrinthVersion> 
     Ok(version_details)
 }
 
-/// Fetches ALL compatible versions for a list of Modrinth projects concurrently,
-/// using specific filters for each project.
-///
-/// Returns a HashMap mapping the input project context to a Result containing either
-/// the Vec<ModrinthVersion> or an AppError specific to that context's fetch.
-pub async fn get_all_versions_for_projects(
-    contexts: Vec<ModrinthProjectContext>,
-) -> Result<HashMap<ModrinthProjectContext, Result<Vec<ModrinthVersion>>>> {
-    if contexts.is_empty() {
-        return Ok(HashMap::new());
-    }
-
-    info!(
-        "Fetching all compatible versions for {} project contexts.",
-        contexts.len()
-    );
-
-    // Create a list of futures, one for each context
-    let futures = contexts.into_iter().map(|context| {
-        let original_context = context.clone();
-
-        async move {
-            let loaders = Some(vec![context.loader]);
-            let game_versions = Some(vec![context.game_version]);
-
-            // Call get_mod_versions and return the Result directly
-            let versions_result: Result<Vec<ModrinthVersion>> =
-                get_mod_versions(context.project_id, loaders, game_versions).await;
-
-            // Log success or failure for this specific context
-            match &versions_result {
-                Ok(versions) => info!(
-                    "Successfully fetched {} versions for project '{}'",
-                    versions.len(),
-                    original_context.project_id
-                ),
-                Err(e) => error!(
-                    "Failed to fetch versions for project '{}': {}",
-                    original_context.project_id, e
-                ),
-            };
-
-            // Return the context and the Result<Vec<ModrinthVersion>>
-            (original_context, versions_result)
-        }
-    });
-
-    // Execute all futures concurrently
-    let results: Vec<(ModrinthProjectContext, Result<Vec<ModrinthVersion>>)> =
-        join_all(futures).await;
-
-    // Collect results into a HashMap
-    let version_map: HashMap<ModrinthProjectContext, Result<Vec<ModrinthVersion>>> =
-        results.into_iter().collect();
-
-    info!(
-        "Finished fetching all versions. Got results for {} project contexts.",
-        version_map.len()
-    );
-    // The outer Result is for potential errors during the setup/collection,
-    // individual fetch errors are inside the map values.
-    Ok(version_map)
-}
-
-/// Fetches version details from Modrinth using a file hash (SHA1 or SHA512).
-/// https://docs.modrinth.com/api-spec/#tag/version_files/operation/getVersionByHash
-pub async fn get_version_by_hash(file_hash: String) -> Result<ModrinthVersion> {
-    // Determine hash algorithm based on length (SHA1: 40 chars, SHA512: 128 chars)
-    let algorithm = match file_hash.len() {
-        40 => "sha1",
-        128 => "sha512",
-        _ => {
-            return Err(AppError::Other(format!(
-                "Invalid hash length provided: {}",
-                file_hash.len()
-            )))
-        }
-    };
-
-    let client = &*crate::config::HTTP_CLIENT;
-    let url = format!(
-        "{}/version_file/{}?algorithm={}", // Correct endpoint path
-        MODRINTH_API_BASE_URL, file_hash, algorithm
-    );
-
-    log::info!(
-        "Getting Modrinth version details by hash ({}): {}",
-        algorithm,
-        url
-    );
-
-    let response = client
-        .get(&url) // Pass URL by reference
-        .send()
-        .await
-        .map_err(|e| {
-            AppError::Other(format!(
-                "Modrinth API request failed for hash {}: {}",
-                file_hash, e
-            ))
-        })?;
-
-    if !response.status().is_success() {
-        let status = response.status();
-        let error_text = response
-            .text()
-            .await
-            .unwrap_or_else(|_| "Failed to read error body".to_string());
-        log::error!(
-            "Modrinth API error getting version by hash {} ({}): {}",
-            file_hash,
-            status,
-            error_text
-        );
-        // Handle 404 specifically as "hash not found"
-        if status == reqwest::StatusCode::NOT_FOUND {
-            return Err(AppError::ModrinthHashNotFound(file_hash));
-        }
-        return Err(AppError::Other(format!(
-            "Modrinth API returned error {} getting version by hash: {}",
-            status, error_text
-        )));
-    }
-
-    let version_details = response
-        .json::<ModrinthVersion>() // The endpoint returns a Version object
-        .await
-        .map_err(|e| {
-            AppError::Other(format!(
-                "Failed to parse Modrinth version details response for hash {}: {}",
-                file_hash, e
-            ))
-        })?;
-
-    Ok(version_details)
-}
-
 /// Fetches version details for multiple files from Modrinth using a list of hashes (SHA1 or SHA512).
 /// https://docs.modrinth.com/api-spec/#tag/version_files/operation/getVersionsByHashes
 pub async fn get_versions_by_hashes(
@@ -869,36 +721,6 @@ pub struct ModrinthBulkUpdateRequestBody {
     pub game_versions: Vec<String>,
 }
 
-impl ModrinthBulkUpdateRequestBody {
-    /// Create a new BulkUpdateRequestBody with validation
-    pub fn new(
-        hashes: Vec<String>,
-        algorithm: String,
-        loaders: Vec<String>,
-        game_versions: Vec<String>,
-    ) -> Result<Self> {
-        if hashes.is_empty() {
-            return Err(AppError::Other(
-                "No hashes provided for update check".to_string(),
-            ));
-        }
-
-        if algorithm != "sha1" && algorithm != "sha512" {
-            return Err(AppError::Other(format!(
-                "Invalid hash algorithm provided: {}",
-                algorithm
-            )));
-        }
-
-        Ok(Self {
-            hashes,
-            algorithm,
-            loaders,
-            game_versions,
-        })
-    }
-}
-
 /// Efficiently checks for updates to multiple mods using a single API call.
 /// Takes a BulkUpdateRequestBody struct and returns the latest available version for each mod.
 /// This is specifically designed for update checking and is more efficient than
@@ -971,6 +793,40 @@ pub async fn check_bulk_updates(
     );
 
     Ok(updates_map)
+}
+
+pub async fn get_multiple_versions(ids: Vec<String>) -> Result<Vec<ModrinthVersion>> {
+    if ids.is_empty() {
+        return Ok(Vec::new());
+    }
+    let ids_json = serde_json::to_string(&ids).map_err(AppError::Json)?;
+    let url = reqwest::Url::parse_with_params(
+        &format!("{}/versions", MODRINTH_API_BASE_URL),
+        &[("ids", ids_json)],
+    )
+    .map_err(|e| AppError::Other(format!("Failed to build Modrinth bulk versions URL: {}", e)))?;
+
+    log::info!("Getting Modrinth details for {} versions", ids.len());
+
+    let response = crate::config::HTTP_CLIENT
+        .get(url)
+        .send()
+        .await
+        .map_err(|e| AppError::RequestError(format!("Modrinth bulk versions request failed: {}", e)))?;
+
+    if !response.status().is_success() {
+        let status = response.status();
+        let error_text = response.text().await.unwrap_or_default();
+        return Err(AppError::Other(format!(
+            "Modrinth API returned error {} getting bulk versions: {}",
+            status, error_text
+        )));
+    }
+
+    response
+        .json::<Vec<ModrinthVersion>>()
+        .await
+        .map_err(|e| AppError::Other(format!("Failed to parse Modrinth bulk versions response: {}", e)))
 }
 
 /// Fetches project details for multiple projects from Modrinth using a list of IDs or slugs.

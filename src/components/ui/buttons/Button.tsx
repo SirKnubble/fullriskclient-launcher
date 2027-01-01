@@ -1,35 +1,16 @@
-"use client";
-
 import type React from "react";
 import { forwardRef, useRef, useState } from "react";
 import { cn } from "../../../lib/utils";
 import { gsap } from "gsap";
 import { useThemeStore } from "../../../store/useThemeStore";
-import {
+import { 
   getVariantColors,
-  getSizeClasses,
   getBorderRadiusClass,
   getAccessibilityProps,
   createRadiusStyle,
   type ComponentSize,
-  type ComponentVariant,
+  type ComponentVariant
 } from "../design-system";
-
-const darkenHex = (hex: string, amount: number) => {
-  const normalized = hex.replace("#", "");
-  if (!/^[0-9a-fA-F]{6}$/.test(normalized)) {
-    return hex;
-  }
-
-  const value = Number.parseInt(normalized, 16);
-  const r = Math.max(0, Math.round(((value >> 16) & 255) * (1 - amount)));
-  const g = Math.max(0, Math.round(((value >> 8) & 255) * (1 - amount)));
-  const b = Math.max(0, Math.round((value & 255) * (1 - amount)));
-
-  return `#${[r, g, b]
-    .map((channel) => channel.toString(16).padStart(2, "0"))
-    .join("")}`;
-};
 
 interface ButtonProps extends React.ButtonHTMLAttributes<HTMLButtonElement> {
   variant?: ComponentVariant;
@@ -39,15 +20,9 @@ interface ButtonProps extends React.ButtonHTMLAttributes<HTMLButtonElement> {
   shadowDepth?: "default" | "short" | "none";
   widthClassName?: string;
   heightClassName?: string;
+  contentClassName?: string;
   label?: string;
   description?: string;
-}
-
-interface RippleType {
-  x: number;
-  y: number;
-  size: number;
-  id: number;
 }
 
 export const Button = forwardRef<HTMLButtonElement, ButtonProps>(
@@ -64,6 +39,7 @@ export const Button = forwardRef<HTMLButtonElement, ButtonProps>(
       onClick,
       widthClassName,
       heightClassName,
+      contentClassName,
       label,
       description,
       ...props
@@ -73,11 +49,9 @@ export const Button = forwardRef<HTMLButtonElement, ButtonProps>(
     const buttonRef = useRef<HTMLButtonElement>(null);
     const accentColor = useThemeStore((state) => state.accentColor);
     const borderRadius = useThemeStore((state) => state.borderRadius);
-    const uiStylePreset = useThemeStore((state) => state.uiStylePreset);
     const isBackgroundAnimationEnabled = useThemeStore(
       (state) => state.isBackgroundAnimationEnabled,
     );
-    const isFullRiskStyle = uiStylePreset === "fullrisk";
     const [isPressed, setIsPressed] = useState(false);
     const [isHovered, setIsHovered] = useState(false);
 
@@ -148,9 +122,8 @@ export const Button = forwardRef<HTMLButtonElement, ButtonProps>(
 
     const shouldShowShadow = () => {
       return variant === "3d" && shadowDepth !== "none";
-    };
-    const colors = getVariantColors(variant, accentColor);
-
+    };    const colors = getVariantColors(variant, accentColor);
+    
     const getButtonSizeClasses = () => {
       switch (size) {
         case "xs": return "h-[36px] px-5 py-2 text-xs";
@@ -161,16 +134,14 @@ export const Button = forwardRef<HTMLButtonElement, ButtonProps>(
         default: return "h-[50px] px-8 py-2.5 text-sm";
       }
     };
-
+    
     const sizeClasses = getButtonSizeClasses();
     const radiusClass = getBorderRadiusClass(borderRadius);
     const accessibilityProps = getAccessibilityProps({
       label,
       description,
-      disabled,
-    });
-
-    const getBackgroundColor = () => {
+      disabled
+    });    const getBackgroundColor = () => {
       if (variant === "ghost") {
         return isHovered ? `rgba(255, 255, 255, 0.1)` : "transparent";
       }
@@ -179,28 +150,15 @@ export const Button = forwardRef<HTMLButtonElement, ButtonProps>(
         return `${colors.main}30`;
       }
 
-      if (variant === "3d") {
-        if (!isFullRiskStyle) {
-          return `${colors.main}${isHovered ? "50" : "30"}`;
-        }
-        return colors.main;
-      }
-
-      const baseOpacity = isHovered ? "55" : "35";
+      const baseOpacity = isHovered ? "50" : "30";
       return `${colors.main}${baseOpacity}`;
-    };
-
-    const getBorderColor = () => {
+    };    const getBorderColor = () => {
       if (variant === "ghost") {
         return "transparent";
       }
 
       if (variant === "flat" || variant === "flat-secondary") {
         return `${colors.main}80`;
-      }
-
-      if (variant === "3d" && isFullRiskStyle) {
-        return colors.light;
       }
 
       return isHovered ? colors.light : `${colors.main}80`;
@@ -213,10 +171,6 @@ export const Button = forwardRef<HTMLButtonElement, ButtonProps>(
 
       if (variant === "flat" || variant === "flat-secondary") {
         return isHovered ? colors.light : colors.dark;
-      }
-
-      if (variant === "3d" && isFullRiskStyle) {
-        return darkenHex(colors.main, 0.42);
       }
 
       return isHovered ? colors.light : colors.dark;
@@ -240,17 +194,10 @@ export const Button = forwardRef<HTMLButtonElement, ButtonProps>(
       }
 
       if (variant === "3d") {
-        if (isFullRiskStyle) {
-          return shadowDepth === "none"
-            ? "border-[3px]"
-            : "border-[3px] border-b-[7px]";
-        }
         return shadowDepth === "none" ? "border-2" : "border-2 border-b-4";
       }
 
-      return isFullRiskStyle
-        ? "border-[2px] border-b-[4px]"
-        : "border border-b-2";
+      return "border border-b-2";
     };
 
     const getTextColor = () => {
@@ -265,12 +212,9 @@ export const Button = forwardRef<HTMLButtonElement, ButtonProps>(
       <button
         ref={mergedRef}
         type="button"
-        disabled={disabled}
-        className={cn(
-          "relative overflow-hidden font-smallcaps transition-all duration-200 focus:outline-none focus:ring-2 focus:ring-offset-2",
-          isFullRiskStyle
-            ? "flex items-center justify-center gap-2 whitespace-nowrap lowercase"
-            : "flex items-center justify-center gap-2 backdrop-blur-md whitespace-nowrap",
+        disabled={disabled}        className={cn(
+          "relative overflow-hidden font-smallcaps transition-all duration-200 focus:outline-none focus-visible:ring-2 focus-visible:ring-offset-2 focus-visible:ring-offset-transparent",
+          "flex items-center justify-center gap-2 backdrop-blur-md whitespace-nowrap",
           radiusClass,
           sizeClasses,
           getBorderClasses(),
@@ -280,15 +224,13 @@ export const Button = forwardRef<HTMLButtonElement, ButtonProps>(
           className,
         )}
         style={{
-          ...(isFullRiskStyle
-            ? { background: getBackgroundColor() }
-            : { backgroundColor: getBackgroundColor() }),
+          backgroundColor: getBackgroundColor(),
           borderColor: getBorderColor(),
           borderBottomColor: getBorderBottomColor(),
           boxShadow: getBoxShadow(),
           color: getTextColor(),
           transform: isPressed ? "translateY(1px)" : "translateY(0)",
-          filter: isHovered && !disabled ? "brightness(1.1)" : "brightness(1)",
+          filter: isHovered && !disabled ? "brightness(1.1)" : undefined,
           ...createRadiusStyle(borderRadius),
         }}
         onClick={handleRipple}
@@ -297,36 +239,20 @@ export const Button = forwardRef<HTMLButtonElement, ButtonProps>(
         onMouseEnter={handleMouseEnter}
         onMouseLeave={handleMouseLeave}
         {...accessibilityProps}
-        {...props}
-      >
-        {" "}
-        {icon && iconPosition === "left" && (
-          <span
-            className="flex items-center transition-transform duration-200"
-            style={{
-              transform: isHovered && !disabled ? "scale(1.05)" : "scale(1)",
-            }}
-          >
-            {icon}
-          </span>
-        )}
-        <span
-          className="transition-transform duration-200"
-          style={{
+        {...props}      >        {icon && iconPosition === "left" && (
+          <span className="flex items-center transition-transform duration-200" style={{
             transform: isHovered && !disabled ? "scale(1.05)" : "scale(1)",
-          }}
-        >
+          }}>{icon}</span>
+        )}
+        <span className={cn("transition-transform duration-200", contentClassName)} style={{
+          transform: isHovered && !disabled ? "scale(1.05)" : "scale(1)",
+        }}>
           {children}
         </span>
         {icon && iconPosition === "right" && (
-          <span
-            className="flex items-center transition-transform duration-200"
-            style={{
-              transform: isHovered && !disabled ? "scale(1.05)" : "scale(1)",
-            }}
-          >
-            {icon}
-          </span>
+          <span className="flex items-center transition-transform duration-200" style={{
+            transform: isHovered && !disabled ? "scale(1.05)" : "scale(1)",
+          }}>{icon}</span>
         )}
       </button>
     );

@@ -197,7 +197,7 @@ fn remote_request() -> RemoteSupportRequest {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn opening_the_link_again_while_an_action_runs_is_busy_and_keeps_its_result() {
-    let code = "BUSYTEST-01";
+    let code = "BUSYTEST0123456789ABCDEFGH";
     let account = uuid::Uuid::new_v4();
     let action: &'static GatedAction = Box::leak(Box::new(GatedAction {
         started: Notify::new(),
@@ -227,4 +227,26 @@ async fn opening_the_link_again_while_an_action_runs_is_busy_and_keeps_its_resul
     let again = execute_action(code, 0).await.unwrap();
     assert_eq!(again.status, ItemStatus::Done);
     assert_eq!(action.runs.load(Ordering::SeqCst), 1);
+}
+
+#[tokio::test]
+async fn sending_after_the_request_was_loaded_again_asks_to_load_it_once_more() {
+    let code = "RELOADTEST0123456789ABCDEF";
+    let account = uuid::Uuid::new_v4();
+    let never_loaded = submit(code, vec![0], "test".into()).await;
+    assert_eq!(never_loaded.err().map(|e| e.kind), Some(SupportErrorKind::SessionLost));
+
+    open_session(code, remote_request(), account, false).await.unwrap();
+    store_prepared(
+        code,
+        account,
+        test_ctx(&temp_dir("reload"), 1024),
+        vec![entry("UPDATE_LOADER", Some(PreparedItem::default()))],
+    )
+    .await
+    .unwrap();
+    open_session(code, remote_request(), account, false).await.unwrap();
+
+    let sent = submit(code, vec![0], "test".into()).await;
+    assert_eq!(sent.err().map(|e| e.kind), Some(SupportErrorKind::SessionLost));
 }

@@ -17,67 +17,13 @@ impl QuiltLibrariesDownloadService {
     pub fn new() -> Self {
         Self {
             base_path: LAUNCHER_DIRECTORY.meta_dir().join("quilt"),
-            libraries_path: LAUNCHER_DIRECTORY.meta_dir().join("libraries"),
+            libraries_path: LAUNCHER_DIRECTORY.libraries_dir(),
             concurrent_downloads: 10,
         }
     }
 
     pub fn set_concurrent_downloads(&mut self, count: usize) {
         self.concurrent_downloads = count;
-    }
-
-    pub fn print_version_info(&self, version: &QuiltVersionInfo) {
-        trace!("=== Quilt Version ===");
-        trace!("Loader:");
-        trace!("  - Version: {}", version.loader.version);
-        trace!("  - Build: {}", version.loader.build);
-        trace!("  - Maven: {}", version.loader.maven);
-        trace!("  - Stable: {}", version.loader.stable);
-        trace!("  - Separator: {}", version.loader.separator);
-
-        trace!("Intermediary:");
-        trace!("  - Version: {}", version.intermediary.version);
-        trace!("  - Maven: {}", version.intermediary.maven);
-        trace!("  - Stable: {}", version.intermediary.stable);
-
-        trace!("Launcher Meta:");
-        trace!("  - Version: {}", version.launcher_meta.version);
-        if let Some(min_java) = version.launcher_meta.min_java_version {
-            trace!("  - Min Java Version: {}", min_java);
-        }
-        trace!(
-            "  - Main Class (Client): {}",
-            version.launcher_meta.main_class.get_client()
-        );
-        trace!(
-            "  - Main Class (Server): {}",
-            version.launcher_meta.main_class.get_server()
-        );
-
-        trace!("Libraries:");
-        self.print_libraries(&version.launcher_meta.libraries.common, "Common Libraries");
-        self.print_libraries(&version.launcher_meta.libraries.client, "Client Libraries");
-        self.print_libraries(&version.launcher_meta.libraries.server, "Server Libraries");
-        if let Some(dev_libs) = &version.launcher_meta.libraries.development {
-            self.print_libraries(dev_libs, "Development Libraries");
-        }
-    }
-
-    fn print_libraries(&self, libraries: &[QuiltLibrary], title: &str) {
-        trace!("  {}:", title);
-        for lib in libraries {
-            trace!("    - Name: {}", lib.name);
-            if let Some(url) = &lib.url {
-                trace!("      URL: {}", url);
-            }
-            if let Some(size) = lib.size {
-                trace!("      Size: {} bytes", size);
-            }
-            if let Some(sha1) = &lib.sha1 {
-                trace!("      SHA1: {}", sha1);
-            }
-            trace!("");
-        }
     }
 
     fn create_library_from_maven(&self, maven: &str) -> QuiltLibrary {
@@ -111,10 +57,12 @@ impl QuiltLibrariesDownloadService {
         all_libraries.push(self.create_library_from_maven(&version.loader.maven));
         
         // Use Fabric Maven for net.fabricmc:intermediary, otherwise use Quilt Maven
-        if version.intermediary.maven.starts_with("net.fabricmc:") {
-            all_libraries.push(self.create_library_from_fabric_maven(&version.intermediary.maven));
-        } else {
-            all_libraries.push(self.create_library_from_maven(&version.intermediary.maven));
+        if let Some(intermediary) = &version.intermediary {
+            if intermediary.maven.starts_with("net.fabricmc:") {
+                all_libraries.push(self.create_library_from_fabric_maven(&intermediary.maven));
+            } else {
+                all_libraries.push(self.create_library_from_maven(&intermediary.maven));
+            }
         }
         all_libraries.extend_from_slice(&version.launcher_meta.libraries.common);
         all_libraries.extend_from_slice(&version.launcher_meta.libraries.client);
@@ -145,11 +93,12 @@ impl QuiltLibrariesDownloadService {
 
         if !errors.is_empty() {
             info!("⚠️ Some downloads failed:");
-            for error in errors {
+            for error in &errors {
                 info!("  - {}", error);
             }
-            return Err(crate::error::AppError::QuiltError(
-                "Some components failed to download".to_string(),
+            return Err(crate::error::AppError::unreachable_or(
+                errors,
+                crate::error::AppError::QuiltError("Some components failed to download".to_string()),
             ));
         }
 
@@ -192,7 +141,11 @@ impl QuiltLibrariesDownloadService {
         };
 
         DownloadUtils::download_file(&url, &target_path, config).await
-            .map_err(|e| crate::error::AppError::QuiltError(format!("Failed to download library: {}", e)))?;
+            .map_err(|e| {
+                e.wrap_unless_unreachable(|e| {
+                    crate::error::AppError::QuiltError(format!("Failed to download library: {}", e))
+                })
+            })?;
 
         trace!("💾 Saved: {}", library.name);
         Ok(())
@@ -202,7 +155,9 @@ impl QuiltLibrariesDownloadService {
         let mut paths = Vec::new();
 
         self.add_maven_library_path(&version.loader.maven, &mut paths)?;
-        self.add_maven_library_path(&version.intermediary.maven, &mut paths)?;
+        if let Some(intermediary) = &version.intermediary {
+            self.add_maven_library_path(&intermediary.maven, &mut paths)?;
+        }
 
         for lib in &version.launcher_meta.libraries.common {
             self.add_library_path(lib, &mut paths)?;

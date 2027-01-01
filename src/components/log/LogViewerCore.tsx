@@ -1,23 +1,21 @@
-import {
-  useState,
-  useEffect,
-  useRef,
-  useCallback,
-  useMemo,
-  useDeferredValue,
-} from "react";
+import { shareLogWithToast } from "../share/share-toast";
+import { useState, useEffect, useRef, useCallback, useMemo } from "react";
 import { createPortal } from "react-dom";
 import { Icon } from "@iconify/react";
 import { toast } from "react-hot-toast";
 import { useTranslation } from "react-i18next";
 import { useThemeStore } from "../../store/useThemeStore";
 import { useLogSettingsStore } from "../../store/useLogSettingsStore";
-import { LogEntry, LogLevel } from "../../store/useProcessStore";
-import { openExternalUrl } from "../../services/tauri-service";
-import { uploadLogToMclogs } from "../../services/log-service";
+import { LogEntry, LogLevel, useProcessStore } from "../../store/useProcessStore";
+import { useLogView } from "../../hooks/useLogView";
+import { useDebounce } from "../../hooks/useDebounce";
+import { parseLogLine } from "../../lib/log-line";
+import { LOG_VIEW_LEVELS, type LogViewRow } from "../../services/process-service";
 import { writeText } from "@tauri-apps/plugin-clipboard-manager";
 import { Virtuoso, type VirtuosoHandle } from "react-virtuoso";
-import { parseErrorMessage } from "../../utils/error-utils";
+
+const MAX_LOG_TEXT_BYTES = 5 * 1024 * 1024;
+const PREFETCH_ROWS = 100;
 
 // Hex colors for filter buttons
 const LEVEL_COLORS: Record<LogLevel, string> = {
@@ -48,15 +46,12 @@ function getLevelColorClass(level: LogLevel | undefined): string {
 }
 
 interface DisplayLogLine {
-  id: string;
   timestamp: string | null;
   level: LogLevel;
   thread: string | null;
   message: string;
-  processId: string;
 }
 
-// Convert LogEntry to DisplayLogLine
 function logEntryToDisplayLine(entry: LogEntry): DisplayLogLine {
   const timestamp = entry.timestamp
     ? entry.timestamp.toLocaleTimeString("de-DE", {
@@ -67,25 +62,20 @@ function logEntryToDisplayLine(entry: LogEntry): DisplayLogLine {
     : null;
 
   return {
-    id: entry.id,
     timestamp,
     level: entry.level,
     thread: entry.thread,
     message: entry.message,
-    processId: entry.processId,
   };
 }
 
-function formatLogLineForCopy(
-  log: DisplayLogLine,
-  showThreadPrefix: boolean,
-): string {
-  if (log.timestamp) {
-    if (showThreadPrefix) {
-      return `[${log.timestamp}] [${log.thread || "main"}/${log.level}] ${log.message}`;
-    }
-    return `[${log.timestamp}] ${log.message}`;
-  }
+function logRowToDisplayLine(row: LogViewRow): DisplayLogLine {
+  const { timestamp, thread, message } = parseLogLine(row.text);
+  return { timestamp, level: row.level, thread, message };
+}
+
+function formatLogLineForCopy(log: DisplayLogLine): string {
+  if (log.timestamp) return `[${log.timestamp}] [${log.thread || "main"}/${log.level}] ${log.message}`;
   return `    ${log.message}`;
 }
 
@@ -102,19 +92,9 @@ function getLogIndexFromPoint(clientX: number, clientY: number): number | null {
   return getLogIndexFromNode(document.elementFromPoint(clientX, clientY));
 }
 
-function buildLogCopyText(
-  logs: DisplayLogLine[],
-  range: { start: number; end: number },
-  showThreadPrefix: boolean,
-): string {
-  return logs
-    .slice(range.start, range.end + 1)
-    .map((log) => formatLogLineForCopy(log, showThreadPrefix))
-    .join("\n");
-}
-
 export interface LogViewerCoreProps {
-  logs: LogEntry[];
+  sessionId?: string | null;
+  launcherLogs: LogEntry[];
   onClear?: () => void;
   showNoLogsMessage?: boolean;
   noLogsIcon?: string;
@@ -127,7 +107,8 @@ export interface LogViewerCoreProps {
 }
 
 export function LogViewerCore({
-  logs,
+  sessionId = null,
+  launcherLogs,
   onClear,
   showNoLogsMessage = true,
   noLogsIcon = "solar:document-text-bold",
@@ -143,7 +124,7 @@ export function LogViewerCore({
   const showThreadPrefix = useLogSettingsStore((state) => state.showThreadPrefix);
   const toggleShowThreadPrefix = useLogSettingsStore((state) => state.toggleShowThreadPrefix);
   const [searchTerm, setSearchTerm] = useState("");
-  const deferredSearchTerm = useDeferredValue(searchTerm);
+  const debouncedSearchTerm = useDebounce(searchTerm, 300);
   const [levelFilters, setLevelFilters] = useState<Record<LogLevel, boolean>>({
     ERROR: true,
     WARN: true,
@@ -161,11 +142,7 @@ export function LogViewerCore({
   const [isFileDropdownOpen, setIsFileDropdownOpen] = useState(false);
   const logContainerRef = useRef<HTMLDivElement>(null);
   const virtuosoRef = useRef<VirtuosoHandle>(null);
-  const programmaticScrollRef = useRef(false);
-  const [selectionRange, setSelectionRange] = useState<{
-    start: number;
-    end: number;
-  } | null>(null);
+  const [selectionRange, setSelectionRange] = useState<{ start: number; end: number } | null>(null);
   const [isPointerSelecting, setIsPointerSelecting] = useState(false);
   const selectionAnchorIndexRef = useRef<number | null>(null);
   const isMouseSelectingRef = useRef(false);
@@ -174,88 +151,155 @@ export function LogViewerCore({
   // State for delayed "NO LOGS YET" display
   const [showNoLogs, setShowNoLogs] = useState(false);
 
-  // Convert log entries to display format
-  const displayLogs = useMemo(() => {
-    return logs.map(logEntryToDisplayLine);
-  }, [logs]);
+  const searchQuery = debouncedSearchTerm.trim().toLowerCase();
+  const fromLine = useProcessStore((state) => (sessionId ? state.logClearLines.get(sessionId) ?? 0 : 0));
+  const clearSessionLog = useProcessStore((state) => state.clearSessionLog);
+  const logFilter = useMemo(
+    () => ({ levels: LOG_VIEW_LEVELS.filter((level) => levelFilters[level]), search: searchQuery, fromLine }),
+    [levelFilters, searchQuery, fromLine],
+  );
+  const sessionLog = useLogView(sessionId, logFilter);
+  const sessionStatus = sessionLog.status;
+  const showsSession = sessionStatus !== null && sessionStatus.lineEnd > 0;
 
-  // Filter logs based on search and level filters. Search uses React deferred input
-  // so large log tails do not rescan synchronously on every keystroke.
-  const filteredLogs = useMemo(() => {
-    const searchLower = deferredSearchTerm.trim().toLowerCase();
-    return displayLogs.filter((log) => {
-      if (!levelFilters[log.level]) return false;
-      if (!searchLower) return true;
+  const launcherLines = useMemo(
+    () =>
+      launcherLogs
+        .filter(
+          (log) =>
+            levelFilters[log.level] &&
+            (!searchQuery ||
+              log.message.toLowerCase().includes(searchQuery) ||
+              log.thread?.toLowerCase().includes(searchQuery) ||
+              log.level.toLowerCase().includes(searchQuery)),
+        )
+        .map(logEntryToDisplayLine),
+    [launcherLogs, levelFilters, searchQuery],
+  );
 
-      return (
-        log.message.toLowerCase().includes(searchLower) ||
-        log.thread?.toLowerCase().includes(searchLower) ||
-        log.level.toLowerCase().includes(searchLower)
-      );
-    });
-  }, [displayLogs, levelFilters, deferredSearchTerm]);
+  const firstRow = showsSession ? sessionStatus.first : 0;
+  const totalRows = showsSession ? sessionStatus.total : launcherLines.length;
+  const rowCount = totalRows - firstRow;
+  const listKey = showsSession ? `session-${sessionStatus.generation}-${firstRow}` : "launcher";
+  const topRowRef = useRef<{ row: number; offset: number } | null>(null);
+  const rememberTopRow = useCallback(() => {
+    const scroller = logContainerRef.current?.querySelector("[data-virtuoso-scroller]");
+    if (!scroller) return;
+    const top = scroller.getBoundingClientRect().top;
+    const rows = scroller.querySelectorAll<HTMLElement>("[data-log-index]");
+    for (const row of rows) {
+      const box = row.getBoundingClientRect();
+      if (box.bottom <= top) continue;
+      topRowRef.current = { row: Number(row.dataset.logIndex), offset: top - box.top };
+      return;
+    }
+  }, []);
+  const topRow = topRowRef.current;
+  const initialLocation =
+    isAutoscrollEnabled || !topRow || topRow.row >= totalRows
+      ? Math.max(0, rowCount - 1)
+      : topRow.row < firstRow
+        ? 0
+        : { index: topRow.row - firstRow, align: "start" as const, offset: topRow.offset };
 
-  const filteredLogsRef = useRef(filteredLogs);
-  filteredLogsRef.current = filteredLogs;
+  const lineAt = (index: number): DisplayLogLine | undefined => {
+    if (!showsSession) return launcherLines[index];
+    const row = sessionLog.row(index);
+    return row ? logRowToDisplayLine(row) : undefined;
+  };
+
+  const readRows = useCallback(
+    async (start: number, end: number): Promise<string> => {
+      if (showsSession) return sessionLog.text(start, end, MAX_LOG_TEXT_BYTES);
+      return launcherLines
+        .slice(start, end + 1)
+        .map(formatLogLineForCopy)
+        .join("\n");
+    },
+    [showsSession, sessionLog, launcherLines],
+  );
+  const readRowsRef = useRef(readRows);
+  readRowsRef.current = readRows;
+
+  const visibleRangeRef = useRef({ start: 0, end: 0 });
+  const { load: loadSessionRows } = sessionLog;
+  const loadAround = useCallback(
+    (start: number, end: number) => {
+      visibleRangeRef.current = { start, end };
+      loadSessionRows(start - PREFETCH_ROWS, end + PREFETCH_ROWS);
+    },
+    [loadSessionRows],
+  );
+  useEffect(() => {
+    const { start, end } = visibleRangeRef.current;
+    loadSessionRows(start - PREFETCH_ROWS, end + PREFETCH_ROWS);
+  }, [sessionStatus, sessionLog.version, loadSessionRows]);
+
+  useEffect(() => {
+    if (sessionId && sessionStatus && fromLine > sessionStatus.lineEnd) clearSessionLog(sessionId, 0);
+  }, [sessionId, sessionStatus, fromLine, clearSessionLog]);
+
   const selectionRangeRef = useRef(selectionRange);
   selectionRangeRef.current = selectionRange;
 
   useEffect(() => {
     if (isMouseSelectingRef.current) return;
-    if (!isAutoscrollEnabled || filteredLogs.length === 0) return;
-    programmaticScrollRef.current = true;
-    const lastIndex = filteredLogs.length - 1;
+    if (!isAutoscrollEnabled || rowCount === 0) return;
     const jumpToBottom = () =>
       virtuosoRef.current?.scrollToIndex({
-        index: lastIndex,
+        index: rowCount - 1,
         align: "end",
         behavior: "auto",
       });
     jumpToBottom();
     const raf = requestAnimationFrame(jumpToBottom);
-    const id = setTimeout(() => {
-      programmaticScrollRef.current = false;
-    }, 120);
-    return () => {
-      cancelAnimationFrame(raf);
-      clearTimeout(id);
-    };
-  }, [filteredLogs.length, isAutoscrollEnabled]);
+    return () => cancelAnimationFrame(raf);
+  }, [rowCount, totalRows, sessionLog.version, listKey, isAutoscrollEnabled]);
 
   const userScrollRef = useRef(false);
   const userScrollTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const scrollingUpRef = useRef(false);
   const markUserScroll = useCallback(() => {
+    scrollingUpRef.current = false;
     userScrollRef.current = true;
     if (userScrollTimer.current) clearTimeout(userScrollTimer.current);
     userScrollTimer.current = setTimeout(() => {
       userScrollRef.current = false;
     }, 400);
   }, []);
-  useEffect(
-    () => () => {
-      if (userScrollTimer.current) clearTimeout(userScrollTimer.current);
-    },
-    [],
-  );
+  useEffect(() => () => {
+    if (userScrollTimer.current) clearTimeout(userScrollTimer.current);
+  }, []);
+
+  const handleWheel = (event: React.WheelEvent<HTMLDivElement>) => {
+    markUserScroll();
+    const scroller = event.currentTarget.querySelector("[data-virtuoso-scroller]");
+    if (!scroller) return;
+    if (event.deltaY < 0 && scroller.scrollTop > 0) {
+      scrollingUpRef.current = true;
+      setIsAutoscrollEnabled(false);
+    }
+    const distanceToBottom = scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight;
+    if (event.deltaY > 0 && distanceToBottom < 1) setIsAutoscrollEnabled(true);
+  };
 
   const handleAtBottomChange = useCallback((atBottom: boolean) => {
     if (isMouseSelectingRef.current) return;
     if (atBottom) {
-      setIsAutoscrollEnabled(true);
+      if (!scrollingUpRef.current) setIsAutoscrollEnabled(true);
       return;
     }
-    if (programmaticScrollRef.current) return;
     if (userScrollRef.current) setIsAutoscrollEnabled(false);
   }, []);
 
   // Delay showing "NO LOGS YET" by 1 second to avoid flicker
   useEffect(() => {
     setShowNoLogs(false);
-    if (filteredLogs.length === 0) {
+    if (rowCount === 0) {
       const timer = setTimeout(() => setShowNoLogs(true), 1000);
       return () => clearTimeout(timer);
     }
-  }, [filteredLogs.length]);
+  }, [rowCount]);
 
   useEffect(() => {
     const handleClickOutside = (event: MouseEvent) => {
@@ -283,35 +327,25 @@ export function LogViewerCore({
     return () => document.removeEventListener("mousedown", handleClickOutside);
   }, [isSettingsOpen, isFileDropdownOpen]);
 
-  const commitSelectionIndices = useCallback(
-    (anchorIndex: number, focusIndex: number) => {
-      setSelectionRange({
-        start: Math.min(anchorIndex, focusIndex),
-        end: Math.max(anchorIndex, focusIndex),
-      });
-    },
-    [],
-  );
+  const commitSelectionIndices = useCallback((anchorIndex: number, focusIndex: number) => {
+    setSelectionRange({
+      start: Math.min(anchorIndex, focusIndex),
+      end: Math.max(anchorIndex, focusIndex),
+    });
+  }, []);
 
   const copySelectedLogs = useCallback(() => {
     const range = selectionRangeRef.current;
     if (!range) return false;
 
-    const text = buildLogCopyText(
-      filteredLogsRef.current,
-      range,
-      showThreadPrefix,
-    );
-    if (!text) return false;
-
-    void writeText(text).catch((error) => {
-      console.error("Failed to copy selected logs:", error);
-      toast.error(
-        t("logs.copy_failed", { defaultValue: "Failed to copy logs" }),
-      );
-    });
+    void readRowsRef.current(range.start, range.end)
+      .then((text) => (text ? writeText(text) : undefined))
+      .catch((error) => {
+        console.error("Failed to copy selected logs:", error);
+        toast.error(t("logs.copy_failed", { defaultValue: "Failed to copy logs" }));
+      });
     return true;
-  }, [showThreadPrefix, t]);
+  }, [t]);
 
   useEffect(() => {
     selectionAnchorIndexRef.current = null;
@@ -320,7 +354,7 @@ export function LogViewerCore({
     if (selection?.anchorNode && logContainerRef.current?.contains(selection.anchorNode)) {
       selection.removeAllRanges();
     }
-  }, [searchTerm, levelFilters, selectedLogPath]);
+  }, [searchTerm, levelFilters, selectedLogPath, listKey]);
 
   useEffect(() => {
     const container = logContainerRef.current;
@@ -338,35 +372,22 @@ export function LogViewerCore({
       const maxSpeed = 9;
 
       if (clientY >= rect.bottom - edgeThreshold) {
-        const intensity = Math.min(
-          1,
-          (clientY - (rect.bottom - edgeThreshold)) / edgeThreshold,
-        );
+        const intensity = Math.min(1, (clientY - (rect.bottom - edgeThreshold)) / edgeThreshold);
         return maxSpeed * (0.2 + intensity * 0.8);
       }
       if (clientY <= rect.top + edgeThreshold) {
-        const intensity = Math.min(
-          1,
-          (rect.top + edgeThreshold - clientY) / edgeThreshold,
-        );
+        const intensity = Math.min(1, (rect.top + edgeThreshold - clientY) / edgeThreshold);
         return -maxSpeed * (0.2 + intensity * 0.8);
       }
       return 0;
     };
 
-    const getVisibleBoundaryIndex = (
-      direction: "up" | "down",
-    ): number | null => {
-      const rows = Array.from(
-        container.querySelectorAll<HTMLElement>("[data-log-index]"),
-      );
+    const getVisibleBoundaryIndex = (direction: "up" | "down"): number | null => {
+      const rows = Array.from(container.querySelectorAll<HTMLElement>("[data-log-index]"));
       if (rows.length === 0) return null;
 
       const boundaryRow = direction === "up" ? rows[0] : rows[rows.length - 1];
-      const index = Number.parseInt(
-        boundaryRow.getAttribute("data-log-index") ?? "",
-        10,
-      );
+      const index = Number.parseInt(boundaryRow.getAttribute("data-log-index") ?? "", 10);
       return Number.isNaN(index) ? null : index;
     };
 
@@ -517,56 +538,42 @@ export function LogViewerCore({
   const [isUploading, setIsUploading] = useState(false);
 
   const handleUpload = async () => {
-    if (filteredLogs.length === 0) {
-      toast.error(t("logs.no_logs_to_upload"));
+    if (rowCount === 0) {
+      toast.error(t('logs.no_logs_to_upload'));
       return;
     }
 
     setIsUploading(true);
     try {
-      const logText = filteredLogs
-        .map((log) => formatLogLineForCopy(log, true))
-        .join("\n");
-
-      // Use Tauri backend command instead of direct fetch (CSP blocked in production)
-      const url = await uploadLogToMclogs(logText);
-
-      await writeText(url);
-      toast.success(t("logs.uploaded_url_copied"));
-      await openExternalUrl(url);
-    } catch (error) {
-      console.error("Failed to upload logs:", error);
-      // Extract error message properly from Tauri CommandError
-      const errorMessage =
-        error && typeof error === "object" && "message" in error
-          ? (error as { message: string }).message
-          : parseErrorMessage(error);
-      toast.error(errorMessage || t("logs.upload_failed"));
+      const logText = await readRows(firstRow, totalRows - 1);
+      const name = selectedLogPath?.split(/[\\/]/).pop() || "latest.log";
+      await shareLogWithToast(logText, name);
     } finally {
       setIsUploading(false);
     }
   };
 
+  const handleClear = () => {
+    if (sessionId && sessionStatus) clearSessionLog(sessionId, sessionStatus.lineEnd);
+    onClear?.();
+  };
+
   const scrollToBottom = () => {
-    if (virtuosoRef.current && filteredLogs.length > 0) {
-      virtuosoRef.current.scrollToIndex({
-        index: filteredLogs.length - 1,
-        align: "end",
-        behavior: "auto",
-      });
-    }
     setIsAutoscrollEnabled(true);
   };
 
-  const renderLogLine = (index: number, log: DisplayLogLine) => {
+  const renderLogLine = (index: number) => {
+    const log = lineAt(index);
     const isSelected =
       selectionRange !== null && index >= selectionRange.start && index <= selectionRange.end;
-    const isLast = index === filteredLogs.length - 1;
+    const isLast = index === totalRows - 1;
+
+    if (!log) {
+      return <div data-log-index={index} className="py-0.5">{"\u00a0"}</div>;
+    }
 
     return (
       <div
-        key={log.id}
-        data-log-id={log.id}
         data-log-index={index}
         className={`flex flex-nowrap items-start py-0.5 px-2 -mx-2 rounded ${isLast ? "pb-2" : ""} ${
           isSelected ? "" : "hover:bg-white/5"
@@ -626,7 +633,7 @@ export function LogViewerCore({
           <Icon icon="solar:magnifer-bold" className="w-4 h-4 text-white/50" />
           <input
             type="text"
-            placeholder={t("placeholders.search_logs")}
+            placeholder={t('placeholders.search_logs')}
             value={searchTerm}
             onChange={(e) => setSearchTerm(e.target.value)}
             className="bg-transparent text-sm font-minecraft text-white/90 placeholder:text-white/40 outline-none flex-1 min-w-0"
@@ -643,26 +650,22 @@ export function LogViewerCore({
 
         {/* Level Filter Buttons */}
         <div className="flex items-center gap-1.5">
-          {(["ERROR", "WARN", "INFO", "DEBUG", "TRACE"] as LogLevel[]).map(
-            (level) => (
-              <button
-                key={level}
-                onClick={() => toggleLevelFilter(level)}
-                className="px-2.5 py-1 text-xs font-minecraft rounded transition-all"
-                style={{
-                  backgroundColor: levelFilters[level]
-                    ? `${LEVEL_COLORS[level]}25`
-                    : "rgba(255,255,255,0.05)",
-                  color: levelFilters[level]
-                    ? LEVEL_COLORS[level]
-                    : "rgba(255,255,255,0.3)",
-                  border: `1px solid ${levelFilters[level] ? `${LEVEL_COLORS[level]}50` : "transparent"}`,
-                }}
-              >
-                {level}
-              </button>
-            ),
-          )}
+          {(["ERROR", "WARN", "INFO", "DEBUG", "TRACE"] as LogLevel[]).map((level) => (
+            <button
+              key={level}
+              onClick={() => toggleLevelFilter(level)}
+              className="px-2.5 py-1 text-xs font-minecraft rounded transition-all"
+              style={{
+                backgroundColor: levelFilters[level]
+                  ? `${LEVEL_COLORS[level]}25`
+                  : "rgba(255,255,255,0.05)",
+                color: levelFilters[level] ? LEVEL_COLORS[level] : "rgba(255,255,255,0.3)",
+                border: `1px solid ${levelFilters[level] ? `${LEVEL_COLORS[level]}50` : "transparent"}`,
+              }}
+            >
+              {level}
+            </button>
+          ))}
         </div>
 
         {/* Spacer */}
@@ -674,26 +677,16 @@ export function LogViewerCore({
             onClick={() => setIsFileDropdownOpen(!isFileDropdownOpen)}
             className="flex items-center gap-2 px-3 py-1.5 rounded text-sm font-minecraft transition-all max-w-[250px]"
             style={{
-              backgroundColor: isFileDropdownOpen
-                ? `${accentColor.value}25`
-                : `${accentColor.value}15`,
+              backgroundColor: isFileDropdownOpen ? `${accentColor.value}25` : `${accentColor.value}15`,
               border: `1px solid ${accentColor.value}30`,
               color: "rgba(255,255,255,0.8)",
             }}
           >
-            <Icon
-              icon="solar:document-text-bold"
-              className="w-4 h-4 flex-shrink-0"
-            />
+            <Icon icon="solar:document-text-bold" className="w-4 h-4 flex-shrink-0" />
             <span className="truncate">
-              {selectedLogPath
-                ? selectedLogPath.split(/[\\/]/).pop() || selectedLogPath
-                : t("logs.select_log_placeholder")}
+              {selectedLogPath ? (selectedLogPath.split(/[\\/]/).pop() || selectedLogPath) : t('logs.select_log_placeholder')}
             </span>
-            <Icon
-              icon="solar:alt-arrow-down-bold"
-              className="w-3 h-3 flex-shrink-0"
-            />
+            <Icon icon="solar:alt-arrow-down-bold" className="w-3 h-3 flex-shrink-0" />
           </button>
         )}
 
@@ -704,12 +697,8 @@ export function LogViewerCore({
             onClick={() => setIsSettingsOpen(!isSettingsOpen)}
             className="p-1.5 rounded transition-all hover:bg-white/10"
             style={{
-              backgroundColor: isSettingsOpen
-                ? `${accentColor.value}20`
-                : undefined,
-              color: isSettingsOpen
-                ? accentColor.value
-                : "rgba(255,255,255,0.5)",
+              backgroundColor: isSettingsOpen ? `${accentColor.value}20` : undefined,
+              color: isSettingsOpen ? accentColor.value : "rgba(255,255,255,0.5)",
             }}
           >
             <Icon icon="solar:settings-bold" className="w-4 h-4" />
@@ -722,19 +711,22 @@ export function LogViewerCore({
         ref={logContainerRef}
         tabIndex={0}
         role="region"
-        aria-label={t("logs.viewer_region", { defaultValue: "Log output" })}
-        onMouseDown={() =>
-          logContainerRef.current?.focus({ preventScroll: true })
-        }
-        onWheel={markUserScroll}
+        aria-label={t("logs.viewer_region")}
+        onMouseDown={() => logContainerRef.current?.focus({ preventScroll: true })}
+        onWheel={handleWheel}
+        onScrollCapture={rememberTopRow}
         onTouchMove={markUserScroll}
         onPointerDown={markUserScroll}
         className="flex-1 min-h-0 flex flex-col p-4 font-mono text-sm rounded-lg bg-black/60 backdrop-blur-sm outline-none focus-visible:ring-1 focus-visible:ring-white/20"
         style={{ boxShadow: `0 4px 20px ${accentColor.value}15` }}
       >
-        {filteredLogs.length === 0 ? (
-          showNoLogs &&
-          showNoLogsMessage && (
+        {rowCount === 0 && sessionLog.pending ? (
+          <div className="flex items-center justify-center h-full text-white/30 gap-2">
+            <Icon icon="svg-spinners:pulse-3" className="w-5 h-5" />
+            <p className="font-minecraft">{t('logs.loading')}</p>
+          </div>
+        ) : rowCount === 0 ? (
+          showNoLogs && showNoLogsMessage && (
             <div className="flex items-center justify-center h-full text-white/30">
               <div className="text-center">
                 <Icon icon={noLogsIcon} className="w-12 h-12 mx-auto mb-2" />
@@ -748,12 +740,14 @@ export function LogViewerCore({
             ref={virtuosoRef}
             className={`custom-scrollbar overflow-x-hidden ${isPointerSelecting ? "select-none" : "select-text"}`}
             style={{ flex: 1, minHeight: 0 }}
-            data={filteredLogs}
-            computeItemKey={(_index, log) => log.id}
+            key={listKey}
+            totalCount={rowCount}
+            computeItemKey={(index) => firstRow + index}
+            rangeChanged={({ startIndex, endIndex }) => loadAround(firstRow + startIndex, firstRow + endIndex)}
             increaseViewportBy={{ top: 400, bottom: 400 }}
             atBottomStateChange={handleAtBottomChange}
-            initialTopMostItemIndex={filteredLogs.length > 0 ? filteredLogs.length - 1 : 0}
-            itemContent={(index, log) => renderLogLine(index, log)}
+            initialTopMostItemIndex={initialLocation}
+            itemContent={(index) => renderLogLine(firstRow + index)}
           />
         )}
       </div>
@@ -766,28 +760,20 @@ export function LogViewerCore({
         <div className="flex items-center gap-4 text-white/50 font-minecraft text-xs">
           <span className="flex items-center gap-1.5">
             <Icon icon="solar:document-text-bold" className="w-4 h-4" />
-            {t("logs.lines", { count: filteredLogs.length })}
+            {sessionLog.pending ? t('logs.loading') : t('logs.lines', { count: rowCount })}
           </span>
           <button
             onClick={() =>
-              isAutoscrollEnabled
-                ? setIsAutoscrollEnabled(false)
-                : scrollToBottom()
+              isAutoscrollEnabled ? setIsAutoscrollEnabled(false) : scrollToBottom()
             }
             className="flex items-center gap-1.5 hover:text-white/70 transition-colors"
-            style={{
-              color: isAutoscrollEnabled ? accentColor.value : undefined,
-            }}
+            style={{ color: isAutoscrollEnabled ? accentColor.value : undefined }}
           >
             <Icon
-              icon={
-                isAutoscrollEnabled
-                  ? "solar:arrow-down-bold"
-                  : "solar:pause-bold"
-              }
+              icon={isAutoscrollEnabled ? "solar:arrow-down-bold" : "solar:pause-bold"}
               className="w-4 h-4"
             />
-            {isAutoscrollEnabled ? t("logs.following") : t("logs.paused")}
+            {isAutoscrollEnabled ? t('logs.following') : t('logs.paused')}
           </button>
           {!isAutoscrollEnabled && (
             <button
@@ -795,23 +781,23 @@ export function LogViewerCore({
               className="flex items-center gap-1.5 hover:text-white/70 transition-colors px-2 py-0.5 rounded"
               style={{
                 backgroundColor: `${accentColor.value}20`,
-                color: accentColor.value,
+                color: accentColor.value
               }}
             >
               <Icon icon="solar:arrow-down-bold" className="w-4 h-4" />
-              {t("logs.scroll_to_bottom")}
+              {t('logs.scroll_to_bottom')}
             </button>
           )}
         </div>
 
         <div className="flex items-center gap-2">
-          {onClear && (
+          {(onClear || sessionId) && (
             <button
-              onClick={onClear}
+              onClick={handleClear}
               className="flex items-center gap-1.5 px-2.5 py-1 rounded hover:bg-white/10 transition-colors text-white/60 hover:text-white/90 font-minecraft text-xs"
             >
               <Icon icon="solar:trash-bin-trash-bold" className="w-4 h-4" />
-              {t("logs.clear")}
+              {t('logs.clear')}
             </button>
           )}
           {onOpenFolder && (
@@ -837,109 +823,92 @@ export function LogViewerCore({
             ) : (
               <Icon icon="solar:upload-bold" className="w-4 h-4" />
             )}
-            {isUploading ? t("logs.uploading") : t("logs.upload")}
+            {isUploading ? t('logs.uploading') : t('logs.upload')}
           </button>
         </div>
       </div>
 
       {/* Settings Popup */}
-      {isSettingsOpen &&
-        settingsButtonRef.current &&
-        createPortal(
-          <div
-            ref={settingsPopupRef}
-            className="fixed min-w-[240px] p-3 rounded-lg border"
-            style={{
-              top: settingsButtonRef.current.getBoundingClientRect().bottom + 8,
-              right:
-                window.innerWidth -
-                settingsButtonRef.current.getBoundingClientRect().right,
-              backgroundColor: "rgba(0, 0, 0, 0.95)",
-              borderColor: `${accentColor.value}40`,
-              boxShadow: `0 8px 32px rgba(0, 0, 0, 0.6), 0 0 0 1px ${accentColor.value}20`,
-              zIndex: 9999,
-            }}
-          >
-            <div className="text-xs font-minecraft text-white/70 mb-3 pb-2 border-b border-white/10">
-              {t("logs.settings")}
-            </div>
+      {isSettingsOpen && settingsButtonRef.current && createPortal(
+        <div
+          ref={settingsPopupRef}
+          className="fixed min-w-[240px] p-3 rounded-lg border"
+          style={{
+            top: settingsButtonRef.current.getBoundingClientRect().bottom + 8,
+            right: window.innerWidth - settingsButtonRef.current.getBoundingClientRect().right,
+            backgroundColor: "rgba(0, 0, 0, 0.95)",
+            borderColor: `${accentColor.value}40`,
+            boxShadow: `0 8px 32px rgba(0, 0, 0, 0.6), 0 0 0 1px ${accentColor.value}20`,
+            zIndex: 9999,
+          }}
+        >
+          <div className="text-xs font-minecraft text-white/70 mb-3 pb-2 border-b border-white/10">
+            {t('logs.settings')}
+          </div>
 
-            <label className="flex items-center gap-3 cursor-pointer group">
+          <label className="flex items-center gap-3 cursor-pointer group">
+            <div
+              className="relative w-9 h-5 rounded-full transition-all cursor-pointer"
+              style={{
+                backgroundColor: showThreadPrefix
+                  ? `${accentColor.value}80`
+                  : "rgba(255,255,255,0.15)",
+              }}
+              onClick={toggleShowThreadPrefix}
+            >
               <div
-                className="relative w-9 h-5 rounded-full transition-all cursor-pointer"
+                className="absolute top-0.5 w-4 h-4 rounded-full bg-white shadow-md transition-all"
                 style={{
-                  backgroundColor: showThreadPrefix
-                    ? `${accentColor.value}80`
-                    : "rgba(255,255,255,0.15)",
+                  left: showThreadPrefix ? "calc(100% - 18px)" : "2px",
                 }}
-                onClick={toggleShowThreadPrefix}
-              >
-                <div
-                  className="absolute top-0.5 w-4 h-4 rounded-full bg-white shadow-md transition-all"
-                  style={{
-                    left: showThreadPrefix ? "calc(100% - 18px)" : "2px",
-                  }}
-                />
+              />
+            </div>
+            <div className="flex-1">
+              <div className="text-sm text-white/90 font-minecraft">
+                {t('logs.thread_prefix')}
               </div>
-              <div className="flex-1">
-                <div className="text-sm text-white/90 font-minecraft">
-                  {t("logs.thread_prefix")}
-                </div>
-                <div className="text-xs text-white/50 font-sans">
-                  {t("logs.thread_prefix_desc")}
-                </div>
+              <div className="text-xs text-white/50 font-sans">
+                {t('logs.thread_prefix_desc')}
               </div>
-            </label>
-          </div>,
-          document.body,
-        )}
+            </div>
+          </label>
+        </div>,
+        document.body
+      )}
 
-      {isFileDropdownOpen &&
-        fileDropdownButtonRef.current &&
-        createPortal(
-          <div
-            ref={fileDropdownRef}
-            className="fixed min-w-[200px] max-w-[400px] max-h-[300px] overflow-y-auto p-1 rounded-lg border custom-scrollbar"
-            style={{
-              top:
-                fileDropdownButtonRef.current.getBoundingClientRect().bottom +
-                8,
-              right:
-                window.innerWidth -
-                fileDropdownButtonRef.current.getBoundingClientRect().right,
-              backgroundColor: "rgba(0, 0, 0, 0.95)",
-              borderColor: `${accentColor.value}40`,
-              boxShadow: `0 8px 32px rgba(0, 0, 0, 0.6), 0 0 0 1px ${accentColor.value}20`,
-              zIndex: 9999,
-            }}
-          >
-            {logFiles?.map((path) => {
-              const name = path.split(/[\\/]/).pop() || path;
-              const isSelected = path === selectedLogPath;
-              return (
-                <button
-                  key={path}
-                  onClick={() => {
-                    onLogSelect?.(path);
-                    setIsFileDropdownOpen(false);
-                  }}
-                  className="w-full text-left px-3 py-2 text-xs font-minecraft rounded transition-all hover:bg-white/5"
-                  style={{
-                    backgroundColor: isSelected
-                      ? `${accentColor.value}20`
-                      : undefined,
-                    color: isSelected
-                      ? accentColor.value
-                      : "rgba(255,255,255,0.7)",
-                  }}
-                >
-                  {name}
-                </button>
-              );
-            })}
-          </div>,
-          document.body,
-        )}
+      {isFileDropdownOpen && fileDropdownButtonRef.current && createPortal(
+        <div
+          ref={fileDropdownRef}
+          className="fixed min-w-[200px] max-w-[400px] max-h-[300px] overflow-y-auto p-1 rounded-lg border custom-scrollbar"
+          style={{
+            top: fileDropdownButtonRef.current.getBoundingClientRect().bottom + 8,
+            right: window.innerWidth - fileDropdownButtonRef.current.getBoundingClientRect().right,
+            backgroundColor: "rgba(0, 0, 0, 0.95)",
+            borderColor: `${accentColor.value}40`,
+            boxShadow: `0 8px 32px rgba(0, 0, 0, 0.6), 0 0 0 1px ${accentColor.value}20`,
+            zIndex: 9999,
+          }}
+        >
+          {logFiles?.map((path) => {
+            const name = path.split(/[\\/]/).pop() || path;
+            const isSelected = path === selectedLogPath;
+            return (
+              <button
+                key={path}
+                onClick={() => { onLogSelect?.(path); setIsFileDropdownOpen(false); }}
+                className="w-full text-left px-3 py-2 text-xs font-minecraft rounded transition-all hover:bg-white/5"
+                style={{
+                  backgroundColor: isSelected ? `${accentColor.value}20` : undefined,
+                  color: isSelected ? accentColor.value : "rgba(255,255,255,0.7)",
+                }}
+              >
+                {name}
+              </button>
+            );
+          })}
+        </div>,
+        document.body
+      )}
     </div>
   );
 }

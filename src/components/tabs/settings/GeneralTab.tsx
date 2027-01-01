@@ -1,10 +1,10 @@
-"use client";
-
 import { Icon } from "@iconify/react";
+import { isMobile } from "../../../lib/platform";
 import { useTranslation } from "react-i18next";
 import { cn } from "../../../lib/utils";
 import { Select } from "../../ui/Select";
 import { ToggleSwitch } from "../../ui/ToggleSwitch";
+import { SegmentedControl } from "../../ui/SegmentedControl";
 import { RangeSlider } from "../../ui/RangeSlider";
 import { ColorPicker } from "../../ColorPicker";
 import { ColorPickerModal } from "../../modals/ColorPickerModal";
@@ -21,6 +21,8 @@ import { LANGUAGE_OPTIONS, type SupportedLanguage } from "../../../i18n";
 import { useSettingsConfig, useSettingsKeywords } from "./settings-context";
 import { supportsClips } from "../../../utils/platform";
 import { useCapturePermissionsReady } from "../../../store/capture-permissions-store";
+import { useStreamerModeStore } from "../../../store/streamer-mode-store";
+import { STREAMER_MODE_SETTINGS, type StreamerModeSetting } from "../../../lib/streamer-mode";
 
 export function GeneralTab() {
   const { t } = useTranslation();
@@ -41,6 +43,12 @@ export function GeneralTab() {
   const clipPermissionsReady = useCapturePermissionsReady();
   const { isThemeActive } = useLauncherTheme();
   const isAccentColorDisabled = isThemeActive;
+  const streamingDetected = useStreamerModeStore((s) => s.detected);
+
+  const handleStreamerModeChange = (value: StreamerModeSetting) => {
+    if (!tempConfig) return;
+    setTempConfig({ ...tempConfig, streamer_mode: value });
+  };
 
   const canShowExperimental =
     usePermission(PERMISSION.EXPERIMENTAL_MODE) ||
@@ -66,12 +74,10 @@ export function GeneralTab() {
   };
 
   const handleConcurrentDownloadsChange = (value: number) => {
-    if (tempConfig)
-      setTempConfig({ ...tempConfig, concurrent_downloads: value });
+    if (tempConfig) setTempConfig({ ...tempConfig, concurrent_downloads: value });
   };
   const handleConcurrentIoLimitChange = (value: number) => {
-    if (tempConfig)
-      setTempConfig({ ...tempConfig, concurrent_io_limit: value });
+    if (tempConfig) setTempConfig({ ...tempConfig, concurrent_io_limit: value });
   };
 
   return (
@@ -84,10 +90,7 @@ export function GeneralTab() {
         keywords={kw("settings.language", "sprache", "language", "locale")}
         description={t("settings.language.description")}
       >
-        <SettingRow
-          label={t("settings.language")}
-          searchKeywords={kw("settings.language", "sprache", "locale")}
-        >
+        <SettingRow label={t("settings.language")} searchKeywords={kw("settings.language", "sprache", "locale")}>
           <div className="w-56">
             <Select
               value={language}
@@ -108,51 +111,32 @@ export function GeneralTab() {
         id="settings-section-launcher-style"
         title="Launcher Style"
         icon="solar:magic-stick-3-bold"
-        keywords={kw(
-          "launcher style",
-          "fullrisk",
-          "theme style",
-          "style",
-          "ui style",
-          "interface style",
-        )}
+        keywords={kw("launcher style", "fullrisk", "theme style", "style", "ui style")}
       >
         <SettingRow
           label="Launcher Style"
           description="Choose the launcher look and layout style."
-          searchKeywords={kw(
-            "launcher style",
-            "fullrisk",
-            "theme style",
-            "style",
-            "ui style",
-          )}
+          searchKeywords={kw("launcher style", "fullrisk", "theme style", "style", "ui style")}
         >
           <div className="flex flex-wrap items-center justify-end gap-2">
             {[
               { id: "default", label: "Default" },
               { id: "fullrisk", label: "FullRisk" },
-            ].map((option) => {
-              const isSelected = uiStylePreset === option.id;
-
-              return (
-                <button
-                  key={option.id}
-                  type="button"
-                  onClick={() =>
-                    setUIStylePreset(option.id as "default" | "fullrisk")
-                  }
-                  className={cn(
-                    "min-w-[96px] rounded-lg border px-3 py-1.5 text-[11px] font-minecraft leading-none transition-all duration-150",
-                    isSelected
-                      ? "border-white/60 bg-white/10 text-white shadow-inner"
-                      : "border-white/20 bg-black/20 text-white/60 hover:border-white/35 hover:text-white",
-                  )}
-                >
-                  {option.label}
-                </button>
-              );
-            })}
+            ].map((option) => (
+              <button
+                key={option.id}
+                type="button"
+                onClick={() => setUIStylePreset(option.id as "default" | "fullrisk")}
+                className={cn(
+                  "min-w-[96px] rounded-lg border px-3 py-1.5 text-[11px] font-minecraft leading-none transition-all duration-150",
+                  uiStylePreset === option.id
+                    ? "border-white/60 bg-white/10 text-white shadow-inner"
+                    : "border-white/20 bg-black/20 text-white/60 hover:border-white/35 hover:text-white",
+                )}
+              >
+                {option.label}
+              </button>
+            ))}
           </div>
         </SettingRow>
       </SettingsSection>
@@ -161,44 +145,28 @@ export function GeneralTab() {
         id="settings-section-accent"
         title={t("settings.accent_color.title")}
         icon="solar:palette-bold"
-        keywords={kw(
-          "settings.accent_color.title",
-          "color",
-          "colour",
-          "farbe",
-          "akzent",
-          "accent",
-          "theme",
-        )}
+        keywords={kw("settings.accent_color.title", "color", "colour", "farbe", "akzent", "accent", "theme")}
         description={
           <>
             {t("settings.accent_color.description")}
             {isThemeActive && (
-              <span className="text-white/50 ml-2">
-                {t("settings.accent_color.disabled_theme")}
-              </span>
+              <span className="text-white/50 ml-2">{t("settings.accent_color.disabled_theme")}</span>
             )}
           </>
         }
       >
-        <div className="flex items-center gap-6 py-3">
+        <div className="flex flex-col items-stretch gap-4 py-3 sm:flex-row sm:items-center sm:gap-6">
           <div className="flex-1">
-            <ColorPicker
-              shape="square"
-              size="md"
-              showCustomOption={false}
-              disabled={isAccentColorDisabled}
-            />
+            <ColorPicker shape="square" size="md" showCustomOption={false} disabled={isAccentColorDisabled} />
           </div>
 
           <button
             onClick={() => {
               if (!isAccentColorDisabled) {
-                showModal(
-                  "color-picker-modal",
+                showModal('color-picker-modal',
                   <ColorPickerModal
-                    onClose={() => hideModal("color-picker-modal")}
-                  />,
+                    onClose={() => hideModal('color-picker-modal')}
+                  />
                 );
               }
             }}
@@ -206,13 +174,9 @@ export function GeneralTab() {
               "group flex items-center gap-3 px-4 py-3 rounded-lg border-2 border-dashed border-[#ffffff30] transition-all duration-200",
               isAccentColorDisabled
                 ? "opacity-40 cursor-not-allowed"
-                : "hover:border-[#ffffff50] cursor-pointer",
+                : "hover:border-[#ffffff50] cursor-pointer"
             )}
-            title={
-              isAccentColorDisabled
-                ? t("settings.accent_color.custom_tooltip_disabled")
-                : t("settings.accent_color.custom_tooltip")
-            }
+            title={isAccentColorDisabled ? t("settings.accent_color.custom_tooltip_disabled") : t("settings.accent_color.custom_tooltip")}
             disabled={isAccentColorDisabled}
           >
             <div
@@ -235,43 +199,26 @@ export function GeneralTab() {
         </div>
       </SettingsSection>
 
-      <SettingsSection
-        id="settings-section-behaviour"
-        title={t("settings.sections.behaviour")}
-        icon="solar:tuning-2-bold"
-        keywords={kw(
-          "settings.sections.behaviour",
-          "behaviour",
-          "behavior",
-          "verhalten",
-        )}
-      >
-        <SettingRow
-          label={t("settings.auto_updates")}
-          description={t("settings.auto_updates.tooltip")}
-          searchKeywords={kw(
-            "settings.auto_updates",
-            "update",
-            "updates",
-            "aktualisierung",
-          )}
-          disabled={saving}
-        >
-          <ToggleSwitch
-            checked={tempConfig?.auto_check_updates || false}
-            onChange={handleAutoUpdatesChange}
+      <SettingsSection id="settings-section-behaviour" title={t("settings.sections.behaviour")} icon="solar:tuning-2-bold" keywords={kw("settings.sections.behaviour", "behaviour", "behavior", "verhalten")}>
+        {!isMobile && (
+          <SettingRow
+            label={t("settings.auto_updates")}
+            description={t("settings.auto_updates.tooltip")}
+            searchKeywords={kw("settings.auto_updates", "update", "updates", "aktualisierung")}
             disabled={saving}
-            size="md"
-          />
-        </SettingRow>
+          >
+            <ToggleSwitch
+              checked={tempConfig?.auto_check_updates || false}
+              onChange={handleAutoUpdatesChange}
+              disabled={saving}
+              size="md"
+            />
+          </SettingRow>
+        )}
         {supportsClips() && (
           <SettingRow
             label={t("settings.clips.enabled")}
-            description={t(
-              clipPermissionsReady
-                ? "settings.clips.enabled.short"
-                : "settings.clips.permissions.blocked",
-            )}
+            description={t(clipPermissionsReady ? "settings.clips.enabled.short" : "settings.clips.permissions.blocked")}
             searchKeywords={kw(
               "settings.clips.enabled",
               "clips",
@@ -284,9 +231,7 @@ export function GeneralTab() {
             disabled={saving}
           >
             <ToggleSwitch
-              checked={
-                Boolean(tempConfig?.clips?.enabled) && clipPermissionsReady
-              }
+              checked={Boolean(tempConfig?.clips?.enabled) && clipPermissionsReady}
               onChange={(checked) =>
                 tempConfig &&
                 setTempConfig({
@@ -299,149 +244,120 @@ export function GeneralTab() {
             />
           </SettingRow>
         )}
-        <SettingRow
-          label={t("settings.discord_presence")}
-          description={t("settings.discord_presence.tooltip")}
-          searchKeywords={kw(
-            "settings.discord_presence",
-            "discord",
-            "presence",
-            "status",
-            "rich",
-          )}
-          disabled={saving}
-        >
-          <ToggleSwitch
-            checked={tempConfig?.enable_discord_presence || false}
-            onChange={(checked) =>
-              tempConfig &&
-              setTempConfig({ ...tempConfig, enable_discord_presence: checked })
-            }
+        {!isMobile && (
+          <SettingRow
+            label={t("settings.discord_presence")}
+            description={t("settings.discord_presence.tooltip")}
+            searchKeywords={kw("settings.discord_presence", "discord", "presence", "status", "rich")}
             disabled={saving}
-            size="md"
-          />
-        </SettingRow>
-        <SettingRow
-          label={t("settings.beta_updates")}
-          description={t("settings.beta_updates.tooltip")}
-          searchKeywords={kw(
-            "settings.beta_updates",
-            "beta",
-            "update",
-            "channel",
-            "kanal",
-          )}
-          disabled={saving}
-        >
-          <ToggleSwitch
-            checked={tempConfig?.check_beta_channel || false}
-            onChange={(checked) =>
-              tempConfig &&
-              setTempConfig({ ...tempConfig, check_beta_channel: checked })
+          >
+            <ToggleSwitch
+              checked={tempConfig?.enable_discord_presence || false}
+              onChange={(checked) => tempConfig && setTempConfig({ ...tempConfig, enable_discord_presence: checked })}
+              disabled={saving}
+              size="md"
+            />
+          </SettingRow>
+        )}
+        {!isMobile && (
+          <SettingRow
+            label={t("settings.streamer_mode")}
+            description={
+              streamingDetected
+                ? `${t("settings.streamer_mode.tooltip")} ${t("settings.streamer_mode.detected")}`
+                : t("settings.streamer_mode.tooltip")
             }
+            searchKeywords={kw("settings.streamer_mode", "streamer", "stream", "obs", "privacy", "datenschutz", "hide", "verstecken")}
             disabled={saving}
-            size="md"
-          />
-        </SettingRow>
+          >
+            <SegmentedControl
+              options={STREAMER_MODE_SETTINGS.map((value) => ({ value, label: t(`settings.streamer_mode.${value}`) }))}
+              value={tempConfig?.streamer_mode ?? "auto"}
+              onChange={handleStreamerModeChange}
+              disabled={saving}
+              ariaLabel={t("settings.streamer_mode")}
+            />
+          </SettingRow>
+        )}
+        {!isMobile && (
+          <SettingRow
+            label={t("settings.beta_updates")}
+            description={t("settings.beta_updates.tooltip")}
+            searchKeywords={kw("settings.beta_updates", "beta", "update", "channel", "kanal")}
+            disabled={saving}
+          >
+            <ToggleSwitch
+              checked={tempConfig?.check_beta_channel || false}
+              onChange={(checked) => tempConfig && setTempConfig({ ...tempConfig, check_beta_channel: checked })}
+              disabled={saving}
+              size="md"
+            />
+          </SettingRow>
+        )}
         {canShowExperimental && (
           <SettingRow
             label={t("settings.experimental_mode")}
             description={t("settings.experimental_mode.tooltip")}
-            searchKeywords={kw(
-              "settings.experimental_mode",
-              "experimental",
-              "experimentell",
-              "beta",
-            )}
+            searchKeywords={kw("settings.experimental_mode", "experimental", "experimentell", "beta")}
             disabled={saving}
           >
             <ToggleSwitch
               checked={tempConfig?.is_experimental || false}
-              onChange={(checked) =>
-                tempConfig &&
-                setTempConfig({ ...tempConfig, is_experimental: checked })
-              }
+              onChange={(checked) => tempConfig && setTempConfig({ ...tempConfig, is_experimental: checked })}
+              disabled={saving}
+              size="md"
+            />
+          </SettingRow>
+        )}
+        {!isMobile && (
+          <SettingRow
+            label={t("settings.open_logs")}
+            description={t("settings.open_logs.tooltip")}
+            searchKeywords={kw("settings.open_logs", "logs", "log", "protokoll")}
+            disabled={saving}
+          >
+            <ToggleSwitch
+              checked={tempConfig?.open_logs_after_starting || false}
+              onChange={(checked) => tempConfig && setTempConfig({ ...tempConfig, open_logs_after_starting: checked })}
+              disabled={saving}
+              size="md"
+            />
+          </SettingRow>
+        )}
+        {!isMobile && (
+          <SettingRow
+            label={t("settings.hide_window")}
+            description={t("settings.hide_window.tooltip")}
+            searchKeywords={kw("settings.hide_window", "window", "fenster", "hide", "verstecken", "minimize")}
+            disabled={saving}
+          >
+            <ToggleSwitch
+              checked={tempConfig?.hide_on_process_start || false}
+              onChange={(checked) => tempConfig && setTempConfig({ ...tempConfig, hide_on_process_start: checked })}
+              disabled={saving}
+              size="md"
+            />
+          </SettingRow>
+        )}
+        {!isMobile && (
+          <SettingRow
+            label={t("settings.close_to_tray")}
+            description={t("settings.close_to_tray.tooltip")}
+            searchKeywords={kw("settings.close_to_tray", "tray", "close", "schliessen", "hintergrund", "background")}
+            disabled={saving}
+          >
+            <ToggleSwitch
+              checked={tempConfig?.close_to_tray || false}
+              onChange={(checked) => tempConfig && setTempConfig({ ...tempConfig, close_to_tray: checked })}
               disabled={saving}
               size="md"
             />
           </SettingRow>
         )}
         <SettingRow
-          label={t("settings.open_logs")}
-          description={t("settings.open_logs.tooltip")}
-          searchKeywords={kw("settings.open_logs", "logs", "log", "protokoll")}
-          disabled={saving}
-        >
-          <ToggleSwitch
-            checked={tempConfig?.open_logs_after_starting || false}
-            onChange={(checked) =>
-              tempConfig &&
-              setTempConfig({
-                ...tempConfig,
-                open_logs_after_starting: checked,
-              })
-            }
-            disabled={saving}
-            size="md"
-          />
-        </SettingRow>
-        <SettingRow
-          label={t("settings.hide_window")}
-          description={t("settings.hide_window.tooltip")}
-          searchKeywords={kw(
-            "settings.hide_window",
-            "window",
-            "fenster",
-            "hide",
-            "verstecken",
-            "minimize",
-          )}
-          disabled={saving}
-        >
-          <ToggleSwitch
-            checked={tempConfig?.hide_on_process_start || false}
-            onChange={(checked) =>
-              tempConfig &&
-              setTempConfig({ ...tempConfig, hide_on_process_start: checked })
-            }
-            disabled={saving}
-            size="md"
-          />
-        </SettingRow>
-        <SettingRow
-          label={t("settings.close_to_tray")}
-          description={t("settings.close_to_tray.tooltip")}
-          searchKeywords={kw(
-            "settings.close_to_tray",
-            "tray",
-            "close",
-            "schliessen",
-            "hintergrund",
-            "background",
-          )}
-          disabled={saving}
-        >
-          <ToggleSwitch
-            checked={tempConfig?.close_to_tray || false}
-            onChange={(checked) =>
-              tempConfig &&
-              setTempConfig({ ...tempConfig, close_to_tray: checked })
-            }
-            disabled={saving}
-            size="md"
-          />
-        </SettingRow>
-        <SettingRow
           label={t("analytics.settings.label")}
           description={t("analytics.settings.tooltip")}
-          searchKeywords={kw(
-            "analytics.settings.label",
-            "analytics",
-            "analyse",
-            "telemetry",
-            "telemetrie",
-            "tracking",
-          )}
+          searchKeywords={kw("analytics.settings.label", "analytics", "analyse", "telemetry", "telemetrie", "tracking")}
           disabled={saving}
         >
           <ToggleSwitch
@@ -451,7 +367,7 @@ export function GeneralTab() {
                 setTempConfig({ ...tempConfig, enable_analytics: checked });
                 setAnalyticsConsent({
                   hasMadeDecision: true,
-                  decision: checked ? "accepted" : "declined",
+                  decision: checked ? 'accepted' : 'declined',
                 });
                 invalidateAnalyticsCache();
               }
@@ -462,91 +378,57 @@ export function GeneralTab() {
         </SettingRow>
       </SettingsSection>
 
-      <SettingsSection
-        id="settings-section-interface"
-        title={t("settings.sections.interface")}
-        icon="solar:slider-horizontal-bold"
-        keywords={kw(
-          "settings.sections.interface",
-          "downloads",
-          "interface",
-          "oberfläche",
-          "performance",
+      <SettingsSection id="settings-section-interface" title={t("settings.sections.interface")} icon="solar:slider-horizontal-bold" keywords={kw("settings.sections.interface", "downloads", "interface", "oberfläche", "performance")}>
+        {!isMobile && (
+          <SettingRow
+            label={t("settings.concurrent_downloads")}
+            description={t("settings.concurrent_downloads.tooltip")}
+            searchKeywords={kw("settings.concurrent_downloads", "download", "downloads", "herunterladen", "parallel")}
+            disabled={saving}
+            vertical
+          >
+            <RangeSlider
+              value={tempConfig?.concurrent_downloads || 3}
+              onChange={handleConcurrentDownloadsChange}
+              min={1}
+              max={10}
+              step={1}
+              disabled={saving}
+              variant="flat"
+              size="sm"
+              minLabel="1"
+              maxLabel="10"
+              icon={<Icon icon="solar:multiple-forward-right-bold" className="w-3 h-3" />}
+            />
+          </SettingRow>
         )}
-      >
-        <SettingRow
-          label={t("settings.concurrent_downloads")}
-          description={t("settings.concurrent_downloads.tooltip")}
-          searchKeywords={kw(
-            "settings.concurrent_downloads",
-            "download",
-            "downloads",
-            "herunterladen",
-            "parallel",
-          )}
-          disabled={saving}
-          vertical
-        >
-          <RangeSlider
-            value={tempConfig?.concurrent_downloads || 3}
-            onChange={handleConcurrentDownloadsChange}
-            min={1}
-            max={10}
-            step={1}
+        {!isMobile && (
+          <SettingRow
+            label={t("settings.concurrent_io")}
+            description={t("settings.concurrent_io.tooltip")}
+            searchKeywords={kw("settings.concurrent_io", "io", "disk", "parallel", "festplatte")}
             disabled={saving}
-            variant="flat"
-            size="sm"
-            minLabel="1"
-            maxLabel="10"
-            icon={
-              <Icon
-                icon="solar:multiple-forward-right-bold"
-                className="w-3 h-3"
-              />
-            }
-          />
-        </SettingRow>
-        <SettingRow
-          label={t("settings.concurrent_io")}
-          description={t("settings.concurrent_io.tooltip")}
-          searchKeywords={kw(
-            "settings.concurrent_io",
-            "io",
-            "disk",
-            "parallel",
-            "festplatte",
-          )}
-          disabled={saving}
-          vertical
-        >
-          <RangeSlider
-            value={tempConfig?.concurrent_io_limit || 10}
-            onChange={handleConcurrentIoLimitChange}
-            min={1}
-            max={20}
-            step={1}
-            disabled={saving}
-            variant="flat"
-            size="sm"
-            minLabel="1"
-            maxLabel="20"
-            icon={<Icon icon="solar:server-bold" className="w-3 h-3" />}
-          />
-        </SettingRow>
+            vertical
+          >
+            <RangeSlider
+              value={tempConfig?.concurrent_io_limit || 10}
+              onChange={handleConcurrentIoLimitChange}
+              min={1}
+              max={20}
+              step={1}
+              disabled={saving}
+              variant="flat"
+              size="sm"
+              minLabel="1"
+              maxLabel="20"
+              icon={<Icon icon="solar:server-bold" className="w-3 h-3" />}
+            />
+          </SettingRow>
+        )}
         <SettingRow
           label={t("settings.border_radius")}
           description={t("settings.border_radius.tooltip")}
-          searchKeywords={kw(
-            "settings.border_radius",
-            "border",
-            "rand",
-            "ecken",
-            "eckenradius",
-            "corner",
-            "radius",
-            "rounding",
-            "rundung",
-          )}
+          searchKeywords={kw("settings.border_radius", "border", "rand", "ecken", "eckenradius", "corner", "radius", "rounding", "rundung")}
           disabled={saving}
           vertical
         >

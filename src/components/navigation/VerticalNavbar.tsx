@@ -1,6 +1,5 @@
-"use client";
-
 import { useEffect, useRef, useState } from "react";
+import { withAlpha } from "../../lib/color";
 import { gsap } from "gsap";
 import { Icon } from "@iconify/react";
 import { cn } from "../../lib/utils";
@@ -8,7 +7,6 @@ import { Logo } from "../ui/Logo";
 import { NavButton } from "../ui/nav/NavButton";
 import { NavTooltip } from "../ui/nav/NavTooltip";
 import { CreditsModal } from "../modals/CreditsModal";
-import * as ConfigService from "../../services/launcher-config-service";
 import { useThemeStore } from "../../store/useThemeStore";
 import { createPortal } from "react-dom";
 
@@ -34,16 +32,12 @@ export function VerticalNavbar({
   activeItem,
   onItemClick,
   version = "v0.5.22",
-}: VerticalNavbarProps) {
-  const [active, setActive] = useState(activeItem || items[0]?.id);
+}: VerticalNavbarProps) {  const [active, setActive] = useState(activeItem || items[0]?.id);
   const navRef = useRef<HTMLDivElement>(null);
   const [showTooltip, setShowTooltip] = useState<string | null>(null);
   const tooltipRef = useRef<HTMLDivElement>(null);
   const buttonRefs = useRef<Record<string, HTMLDivElement | null>>({});
-  const [appVersion, setAppVersion] = useState<string | null>(null);
   const accentColor = useThemeStore((state) => state.accentColor);
-  const uiStylePreset = useThemeStore((state) => state.uiStylePreset);
-  const isFullRiskStyle = uiStylePreset === "fullrisk";
   const showNavLabels = useThemeStore((state) => state.showNavLabels);
   const [tooltipPosition, setTooltipPosition] = useState({ top: 0, left: 0 });
   const [isMounted, setIsMounted] = useState(false);
@@ -59,19 +53,6 @@ export function VerticalNavbar({
       setActive(activeItem);
     }
   }, [activeItem]);
-
-  useEffect(() => {
-    const fetchVersion = async () => {
-      try {
-        const fetchedVersion = await ConfigService.getAppVersion();
-        setAppVersion(`v${fetchedVersion}`);
-      } catch (error) {
-        console.error("Failed to fetch app version:", error);
-        setAppVersion("v?.?.?");
-      }
-    };
-    fetchVersion();
-  }, []);
 
   useEffect(() => {
     const ctx = gsap.context(() => {
@@ -146,40 +127,20 @@ export function VerticalNavbar({
       <div
         ref={navRef}
         className={cn(
-          isFullRiskStyle
-            ? "flex flex-col items-center py-5 w-[108px]"
-            : "flex flex-col items-center py-6 w-24 backdrop-blur-lg",
+          "flex flex-col items-center py-6 w-24",
           className,
         )}
         style={{
-          background: isFullRiskStyle
-            ? "linear-gradient(180deg, rgba(34,33,38,0.98) 0%, rgba(26,25,28,0.98) 100%)"
-            : undefined,
-          backgroundColor: isFullRiskStyle
-            ? undefined
-            : `rgba(${parseInt(accentColor.value.slice(1, 3), 16)}, ${parseInt(accentColor.value.slice(3, 5), 16)}, ${parseInt(accentColor.value.slice(5, 7), 16)}, 0.4)`,
-          borderRight: isFullRiskStyle
-            ? `3px solid ${accentColor.value}80`
-            : `2px solid ${accentColor.value}60`,
-          borderLeft: isFullRiskStyle
-            ? `3px solid rgba(255,255,255,0.04)`
-            : `2px solid ${accentColor.value}60`,
-          boxShadow: isFullRiskStyle
-            ? `inset -1px 0 0 rgba(255,255,255,0.05), 4px 0 0 rgba(0,0,0,0.18)`
-            : `0 0 10px ${accentColor.value}30 inset`,
+          backgroundColor: withAlpha(accentColor.value, 0.4),
+          borderRight: `2px solid ${accentColor.value}60`,
+          borderLeft: `2px solid ${accentColor.value}60`,
+          boxShadow: `0 0 10px ${accentColor.value}30 inset`,
         }}
-      >
-        <div className={isFullRiskStyle ? "mb-10 mt-1" : "mb-12"}>
+      >        <div className="mb-12">
           <Logo size="sm" onClick={() => setShowCreditsModal(true)} />
         </div>
 
-        <div
-          className={
-            isFullRiskStyle
-              ? "flex-1 flex flex-col items-center space-y-3 min-h-[400px]"
-              : "flex-1 flex flex-col items-center space-y-4 min-h-[400px]"
-          }
-        >
+        <div className="flex-1 flex flex-col items-center space-y-4 min-h-[400px]">
           {items.filter((item) => !item.isAction).map(renderItem)}
         </div>
 
@@ -188,8 +149,7 @@ export function VerticalNavbar({
             {items.filter((item) => item.isAction).map(renderItem)}
           </div>
         )}
-      </div>
-      {isMounted &&
+      </div>      {isMounted &&
         showTooltip &&
         document.body &&
         createPortal(
@@ -208,6 +168,7 @@ export function VerticalNavbar({
           </div>,
           document.body,
         )}
+
       <CreditsModal
         isOpen={showCreditsModal}
         onClose={() => setShowCreditsModal(false)}

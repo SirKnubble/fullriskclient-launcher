@@ -1,5 +1,6 @@
 import { ContentType } from "./content";
 import { ModPlatform } from "./unified";
+import type { SandboxOverrides } from "./launcherConfig";
 
 export type ModLoader = "vanilla" | "forge" | "fabric" | "quilt" | "neoforge";
 export type ProfileState =
@@ -57,6 +58,12 @@ export type ImageSource =
   | ImageSourceAbsolutePath
   | ImageSourceBase64;
 
+export type CardBackground =
+  | { type: "pattern"; id: number }
+  | { type: "screenshot" }
+  | { type: "block"; id: string }
+  | { type: "image"; source: ImageSource };
+
 export interface ProfileBanner {
   source: ImageSource;
 }
@@ -89,8 +96,10 @@ export interface ProfileSettings {
   resolution: WindowSize | null;
   fullscreen: boolean;
   extra_game_args: string[];           // Vec<String> -> string[] (Renamed from extra_args)
-  custom_jvm_args: string | null;   // Option<String> -> string | null (New)
+  use_custom_jvm_args: boolean;
+  jvm_args: string;
   quick_play_path: string | null;   // Option<String> -> string | null (Quick Play path)
+  sandbox?: SandboxOverrides;
 }
 
 export interface SymlinkInfo {
@@ -189,7 +198,6 @@ export interface NoriskModIdentifier {
 }
 
 export interface NoriskInformation {
-  keep_local_assets: boolean;
   is_experimental: boolean;
   is_main_version?: boolean;
 }
@@ -197,12 +205,6 @@ export interface NoriskInformation {
 export interface ModPackInfo {
   source: ModPackSource;
   file_hash?: string | null;
-}
-
-export interface CustomModInfo {
-  filename: string;
-  is_enabled: boolean;
-  path: string;
 }
 
 export interface Profile {
@@ -227,9 +229,10 @@ export interface Profile {
   group: string | null;
   use_shared_minecraft_folder: boolean;
   is_standard_version: boolean;
+  is_temporary?: boolean;
   description: string | null;
   banner: ProfileBanner | null;
-  background: ProfileBanner | null;
+  background: CardBackground | null;
   norisk_information: NoriskInformation | null;
   modpack_info?: ModPackInfo | null;
   preferred_account_id: string | null;
@@ -263,23 +266,35 @@ export interface CreateProfileParams {
   use_shared_minecraft_folder?: boolean;
 }
 
-export interface UpdateProfileParams {
+export interface ProfileSettingsPatch {
+  java_path?: string | null;
+  use_custom_java_path?: boolean;
+  use_overwrite_loader_version?: boolean;
+  overwrite_loader_version?: string | null;
+  overwrite_loader_versions?: Record<string, string>;
+  memory?: MemorySettings;
+  resolution?: WindowSize | null;
+  fullscreen?: boolean;
+  extra_game_args?: string[];
+  use_custom_jvm_args?: boolean;
+  jvm_args?: string;
+  quick_play_path?: string | null;
+  sandbox?: SandboxOverrides;
+}
+
+export interface ProfilePatch {
   name?: string;
   game_version?: string;
-  loader?: string;
-  loader_version?: string;
-  settings?: ProfileSettings;
-  selected_norisk_pack_id?: string;
+  loader?: ModLoader;
+  loader_version?: string | null;
+  settings?: ProfileSettingsPatch;
+  selected_norisk_pack_id?: string | null;
   group?: string | null;
-  clear_group?: boolean;
   use_shared_minecraft_folder?: boolean;
   description?: string | null;
-  clear_selected_norisk_pack?: boolean;
-  banner?: ProfileBanner | null;
-  background?: ProfileBanner | null;
   norisk_information?: NoriskInformation | null;
   preferred_account_id?: string | null;
-  clear_preferred_account?: boolean;
+  background?: CardBackground | null;
 }
 
 export interface CopyProfileParams {
@@ -298,7 +313,17 @@ export interface ExportProfileParams {
   include_files?: string[];
   open_folder: boolean;
   format?: ExportPackFormat;
+  allow_missing_mods?: boolean;
 }
+
+export interface MissingMod {
+  name: string;
+  file_name: string | null;
+}
+
+export type PackExportOutcome =
+  | { status: "exported"; path: string; missing_mods: MissingMod[] }
+  | { status: "missing_mods"; missing_mods: MissingMod[] };
 
 // --- Payload for upload_profile_icon command ---
 export interface UploadProfileIconPayload {
@@ -463,6 +488,7 @@ export interface LocalContentItem {
   // Neue Felder für ModPack-Integration
   modpack_origin?: string | null; // "modrinth:project_id" oder "curseforge:project_id:file_id"
   updates_enabled?: boolean | null; // null = Standard (true), true/false = explizit gesetzt
+  added_at_ms?: number | null;
   // Frontend specific fields can be added here if needed, e.g., for UI state
   // local_icon_data_url?: string; // Example if we were to add this later
 }

@@ -1,7 +1,7 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
   "productName": "NoRisk Launcher",
-  "version": "0.6.31",
+  "version": "0.6.33",
   "identifier": "gg.norisk.NoRiskClientLauncherV3",
   "build": {
     "beforeDevCommand": "yarn native-deps && yarn stage-native --debug && yarn dev",
@@ -13,11 +13,9 @@
     "minecraft_auth": {},
     "updater": {
       "active": true,
-      "endpoints": [
-        "https://fullrisk.net/api/v1/launcher/releases-v2/{{target}}/{{arch}}/{{current_version}}"
-      ],
+      "endpoints": [],
       "dialog": false,
-      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDM4MjA4ODFENDI4NkM5MzcKUldRM3lZWkNIWWdnT0haNkRKUzlJVTVicndOcDg3Sy9wb3hhUm5pTW9MdnBPVmNPcWlpY0JTT3EK"
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDk5QkZBNTBGNjhDQTBGOEYKUldTUEQ4cG9ENlcvbVpVTVdnVkNNSGlXWXVXRklqcGFxNnBuRW1LM3VDTXpKcXU2MmdCNVc5S2IK"
     },
     "singleInstance": {
       "active": true
@@ -96,6 +94,22 @@
         "version": {
           "description": "Print launcher version and exit"
         },
+        "clip": {
+          "description": "Save a clip or pause clip recording in the running launcher",
+          "args": [
+            {
+              "name": "action",
+              "index": 1,
+              "takesValue": true,
+              "required": true,
+              "possibleValues": [
+                "save",
+                "toggle"
+              ],
+              "description": "save keeps the last moments as a clip, toggle pauses or resumes recording"
+            }
+          ]
+        },
         "modpack": {
           "description": "Install a modpack from Modrinth or CurseForge and launch it",
           "args": [
@@ -199,174 +213,16 @@
           ]
         }
       }
-    },
-    "cli": {
-      "description": "NoRisk Launcher",
-      "subcommands": {
-        "launch": {
-          "description": "Launch a profile with runtime-only overrides (does not persist)",
-          "args": [
-            {
-              "name": "profile",
-              "short": "p",
-              "takesValue": true,
-              "required": true,
-              "description": "Profile UUID or exact name"
-            },
-            {
-              "name": "mc",
-              "takesValue": true,
-              "description": "Override game version, e.g. 1.21.11"
-            },
-            {
-              "name": "loader",
-              "takesValue": true,
-              "description": "Override loader (vanilla|fabric|forge|neoforge|quilt)"
-            },
-            {
-              "name": "loader-version",
-              "takesValue": true,
-              "description": "Override loader version, e.g. 21.1.203"
-            },
-            {
-              "name": "pack",
-              "takesValue": true,
-              "description": "Override NoRisk pack id"
-            },
-            {
-              "name": "world",
-              "short": "w",
-              "takesValue": true,
-              "description": "Quick-play: join this singleplayer world on launch"
-            },
-            {
-              "name": "server",
-              "short": "s",
-              "takesValue": true,
-              "description": "Quick-play: connect to this server address on launch"
-            },
-            {
-              "name": "mods",
-              "takesValue": true,
-              "description": "Local mod jar(s) to load in-place (runtime-only): comma-separated paths, each a .jar file or a directory of jars"
-            },
-            {
-              "name": "account",
-              "short": "a",
-              "takesValue": true,
-              "description": "Launch with this Minecraft account (username or UUID); defaults to the active account"
-            }
-          ]
-        },
-        "version": {
-          "description": "Print launcher version and exit"
-        },
-        "modpack": {
-          "description": "Install a modpack from Modrinth or CurseForge and launch it",
-          "args": [
-            {
-              "name": "id",
-              "short": "i",
-              "takesValue": true,
-              "required": true,
-              "description": "Project id or slug, e.g. 1KVo5zza, fabulously-optimized or 1272598"
-            },
-            {
-              "name": "source",
-              "short": "s",
-              "takesValue": true,
-              "description": "Where to install from: modrinth (default) or curseforge"
-            },
-            {
-              "name": "pack-version",
-              "takesValue": true,
-              "description": "Pin an exact version id or number (default: newest release)"
-            },
-            {
-              "name": "mc",
-              "short": "m",
-              "takesValue": true,
-              "description": "Only consider versions for this MC version"
-            },
-            {
-              "name": "loader",
-              "short": "l",
-              "takesValue": true,
-              "description": "Only consider versions for this loader"
-            },
-            {
-              "name": "no-launch",
-              "description": "Install only, don't launch afterwards"
-            }
-          ]
-        },
-        "temp": {
-          "description": "Launch a throwaway MC instance (in-memory profile, no profiles.json entry; instance dir swept to trash on next launcher start)",
-          "args": [
-            {
-              "name": "mc",
-              "short": "m",
-              "takesValue": true,
-              "required": true,
-              "description": "MC version, e.g. 26.1 or 1.21.11"
-            },
-            {
-              "name": "loader",
-              "short": "l",
-              "takesValue": true,
-              "required": true,
-              "description": "vanilla|fabric|forge|neoforge|quilt"
-            },
-            {
-              "name": "loader-version",
-              "takesValue": true,
-              "description": "Optional explicit loader version (auto-resolved if omitted)"
-            },
-            {
-              "name": "pack",
-              "takesValue": true,
-              "description": "Optional NoRisk pack id"
-            },
-            {
-              "name": "name",
-              "takesValue": true,
-              "description": "Optional display name (default: temp-<short-uuid>)"
-            },
-            {
-              "name": "world",
-              "short": "w",
-              "takesValue": true,
-              "description": "Quick-play: join this singleplayer world on launch"
-            },
-            {
-              "name": "server",
-              "short": "s",
-              "takesValue": true,
-              "description": "Quick-play: connect to this server address on launch"
-            },
-            {
-              "name": "mods",
-              "takesValue": true,
-              "description": "Local mod jar(s) to load in-place: comma-separated paths, each a .jar file or a directory of jars"
-            },
-            {
-              "name": "account",
-              "short": "a",
-              "takesValue": true,
-              "description": "Launch with this Minecraft account (username or UUID); defaults to the active account"
-            }
-          ]
-        }
-      }
     }
   },
   "app": {
     "macOSPrivateApi": true,
     "windows": [
       {
+        "create": false,
         "fullscreen": false,
         "resizable": true,
-        "title": "FullRiskClient",
+        "title": "NoRiskClient",
         "width": 1280,
         "height": 800,
         "minWidth": 1080,
@@ -380,28 +236,34 @@
     ],
     "security": {
       "csp": {
-        "default-src": ["'self'", "ipc:", "http://ipc.localhost"],
+        "default-src": [
+          "'self'",
+          "ipc:",
+          "http://ipc.localhost"
+        ],
         "connect-src": [
           "'self'",
+          "ipc:",
+          "http://ipc.localhost",
           "asset:",
           "http://asset.localhost",
+          "https://asset.localhost",
           "data:",
           "https://api.iconify.design",
           "https://*.modrinth.com",
           "https://sessionserver.mojang.com",
-          "https://fullrisk.net",
-          "https://*.fullrisk.net",
-          "wss://fullrisk.net",
-          "wss://*.fullrisk.net",
-          "https://*.norisk.gg"
+          "https://*.norisk.gg",
+          "https://*.noriskclient.dev"
         ],
         "img-src": [
           "'self'",
           "asset:",
           "http://asset.localhost",
+          "https://asset.localhost",
           "https://*.modrinth.com",
           "https://cdn.modrinth.com",
           "https://*.norisk.gg",
+          "https://*.noriskclient.dev",
           "https://textures.minecraft.net",
           "http://textures.minecraft.net",
           "https://crafatar.com",
@@ -427,28 +289,36 @@
           "https://pixelmonmod.com",
           "https://avatars.cloudhaven.gg"
         ],
-        "style-src": ["'self'", "'unsafe-inline'"],
+        "style-src": [
+          "'self'",
+          "'unsafe-inline'"
+        ],
         "frame-src": [
           "'self'",
           "https://www.youtube.com",
           "https://www.youtube-nocookie.com",
           "https://player.vimeo.com",
           "https://api.norisk.gg",
-          "https://api-staging.norisk.gg"
+          "https://*.noriskclient.dev"
         ],
         "media-src": [
           "'self'",
           "asset:",
           "http://asset.localhost",
+          "https://asset.localhost",
           "blob:",
-          "data:"
+          "data:",
+          "https://*.norisk.gg",
+          "https://*.noriskclient.dev"
         ]
       },
       "assetProtocol": {
         "enable": true,
         "scope": {
           "requireLiteralLeadingDot": false,
-          "allow": ["**/*"]
+          "allow": [
+            "**/*"
+          ]
         }
       }
     }
@@ -486,7 +356,14 @@
       }
     },
     "active": true,
-    "targets": "all",
+    "targets": [
+      "app",
+      "dmg",
+      "deb",
+      "rpm",
+      "appimage",
+      "nsis"
+    ],
     "icon": [
       "icons/32x32.png",
       "icons/128x128.png",
@@ -497,10 +374,46 @@
     "createUpdaterArtifacts": true,
     "fileAssociations": [
       {
-        "ext": ["noriskpack"],
+        "ext": [
+          "noriskpack"
+        ],
         "name": "NoriskPack File",
         "description": "NoRiskClient Modpack File"
       }
-    ]
+    ],
+    "linux": {
+      "appimage": {
+        "bundleMediaFramework": true
+      },
+      "deb": {
+        "recommends": [
+          "gstreamer1.0-pipewire",
+          "gstreamer1.0-plugins-good",
+          "gstreamer1.0-plugins-base",
+          "libpulse0",
+          "gstreamer1.0-libav",
+          "gstreamer1.0-plugins-bad",
+          "libgtk-layer-shell0"
+        ],
+        "files": {
+          "/usr/share/applications/gg.norisk.NoRiskClientLauncherV3.desktop": "linux/gg.norisk.NoRiskClientLauncherV3.desktop"
+        }
+      },
+      "rpm": {
+        "recommends": [
+          "pipewire-gstreamer",
+          "gstreamer1-plugins-good",
+          "gstreamer1-plugins-base",
+          "pulseaudio-libs",
+          "gstreamer1-plugin-openh264",
+          "gstreamer1-plugin-libav",
+          "gstreamer1-plugins-bad-free",
+          "gtk-layer-shell"
+        ],
+        "files": {
+          "/usr/share/applications/gg.norisk.NoRiskClientLauncherV3.desktop": "linux/gg.norisk.NoRiskClientLauncherV3.desktop"
+        }
+      }
+    }
   }
 }

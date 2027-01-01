@@ -4,7 +4,8 @@ import { invoke } from "@tauri-apps/api/core";
 import type {
     WorldInfo,
     ServerInfo,
-    ServerPingInfo
+    ServerPingInfo,
+    ServerListEdit
 } from '../types/minecraft';
 import type {
     CopyWorldParams // Assuming this is defined in profile types
@@ -26,6 +27,9 @@ export const getWorldsForProfile = (profileId: string): Promise<WorldInfo[]> => 
   return invoke('get_worlds_for_profile', { profileId });
 };
 
+export const editServersForProfile = (profileId: string, edit: ServerListEdit): Promise<void> =>
+  invoke('edit_servers_for_profile', { profileId, edit });
+
 /**
  * Pings a Minecraft server to get its status.
  */
@@ -43,9 +47,9 @@ export const copyWorld = (params: CopyWorldParams): Promise<string> => {
 };
 
 /**
- * Imports a Minecraft world from an external path into a profile's saves directory.
+ * Imports the worlds of a folder or zip file into a profile and returns their folder names.
  */
-export const importWorld = (profileId: string, sourceWorldPath: string, targetWorldName: string): Promise<string> => {
+export const importWorld = (profileId: string, sourceWorldPath: string, targetWorldName: string): Promise<string[]> => {
   console.debug(`[WorldService] Importing world from ${sourceWorldPath} to profile ${profileId} as ${targetWorldName}`);
   return invoke('import_world', { 
     params: {
@@ -56,21 +60,15 @@ export const importWorld = (profileId: string, sourceWorldPath: string, targetWo
   });
 };
 
+export const exportWorld = (profileId: string, worldFolder: string): Promise<string> =>
+  invoke('export_world', { profileId, worldFolder });
+
 /**
  * Deletes a specific world from a profile.
  */
 export const deleteWorld = (profileId: string, worldFolder: string): Promise<void> => {
   console.debug(`[WorldService] Deleting world: ${worldFolder} from profile ${profileId}`);
   return invoke('delete_world', { profileId, worldFolder });
-};
-
-/**
- * Checks if a world's session.lock file can be acquired, indicating if it's likely in use.
- * @returns A promise that resolves with true if the world is locked, false otherwise.
- */
-export const checkWorldLockStatus = (profileId: string, worldFolder: string): Promise<boolean> => {
-    console.debug(`[WorldService] Checking lock status for world: ${worldFolder} in profile ${profileId}`);
-    return invoke('check_world_lock_status', { profileId, worldFolder });
 };
 
 // --- Frontend Helper Functions ---

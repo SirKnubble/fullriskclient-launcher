@@ -84,19 +84,21 @@ export function ProfileCard({
 
   useEffect(() => {
     const resolveBackgroundImage = async () => {
-      if (profile.background?.source) {
+      const backgroundSource =
+        profile.background?.type === "image" ? profile.background.source : null;
+      if (backgroundSource) {
         setIsBgLoading(true);
         setResolvedBackgroundImageUrl(null);
         try {
           const resolvedPathOrUrl = await ProfileService.resolveImagePath(
-            profile.background.source,
+            backgroundSource,
             profile.id,
           );
 
           if (
-            profile.background.source.type === "absolutePath" ||
-            profile.background.source.type === "relativePath" ||
-            profile.background.source.type === "relativeProfile"
+            backgroundSource.type === "absolutePath" ||
+            backgroundSource.type === "relativePath" ||
+            backgroundSource.type === "relativeProfile"
           ) {
             if (resolvedPathOrUrl) {
               const assetUrl = await convertFileSrc(resolvedPathOrUrl);
@@ -110,7 +112,7 @@ export function ProfileCard({
         } catch (error) {
           console.error(
             "Error resolving profile background image source:",
-            profile.background.source,
+            backgroundSource,
             error,
           );
           setResolvedBackgroundImageUrl(null);

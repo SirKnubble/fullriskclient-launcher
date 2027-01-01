@@ -1,5 +1,3 @@
-"use client";
-
 /**
  * ProfileDetailViewV3 — Redesign des Profile-Detail-Views.
  *
@@ -12,6 +10,7 @@
  */
 
 import { useEffect, useState, useCallback, useRef } from "react";
+import { AccountAvatar } from "../../account/AccountAvatar";
 import type React from "react";
 import { useNavigate } from "react-router-dom";
 import { Icon } from "@iconify/react";
@@ -20,44 +19,28 @@ import { useTranslation } from "react-i18next";
 import { preloadIcons } from "../../../lib/icon-utils";
 
 preloadIcons([
-  "solar:gamepad-bold",
-  "solar:box-bold",
-  "solar:folder-bold",
-  "solar:widget-bold",
-  "solar:user-bold",
-  "solar:pen-linear",
+  "solar:gamepad-bold", "solar:box-bold", "solar:folder-bold",
+  "solar:widget-bold", "solar:user-bold", "solar:pen-linear",
   "solar:lock-keyhole-minimalistic-bold",
-  "solar:play-bold",
-  "solar:stop-bold",
-  "solar:settings-bold",
+  "solar:play-bold", "solar:stop-bold", "solar:settings-bold",
   "solar:refresh-bold",
-  "solar:arrow-left-linear",
-  "solar:folder-linear",
-  "solar:copy-linear",
-  "solar:upload-linear",
-  "solar:menu-dots-bold",
-  "solar:refresh-circle-bold",
-  "solar:clock-circle-bold",
-  "solar:hourglass-bold",
-  "solar:ssd-round-bold",
-  "solar:copy-bold",
-  "solar:download-bold",
-  "solar:archive-bold",
+  "solar:arrow-left-linear", "solar:folder-linear", "solar:copy-linear",
+  "solar:upload-linear", "solar:menu-dots-bold", "solar:refresh-circle-bold",
+  "solar:clock-circle-bold", "solar:hourglass-bold", "solar:ssd-round-bold",
+  "solar:copy-bold", "solar:download-bold", "solar:archive-bold",
   "solar:trash-bin-trash-bold",
 ]);
 
 import type { Profile } from "../../../types/profile";
 import { setDiscordState } from "../../../utils/discordRpc";
-import {
-  formatRelativeTime,
-  formatPlaytime,
-  formatBytes,
-} from "../../../utils/format-relative-time";
+import { formatRelativeTime, formatPlaytime } from "../../../utils/format-relative-time";
+import { shortModpackVersion } from "../../../utils/modpack-version";
+import { openProfileFolder } from "../../../utils/open-profile-folder";
 import { parseMotdToHtml } from "../../../utils/motd-utils";
 import { useThemeStore } from "../../../store/useThemeStore";
+import { useStreamerMode } from "../../../store/streamer-mode-store";
 import { useProfileStore } from "../../../store/profile-store";
 import { useGlobalModal } from "../../../hooks/useGlobalModal";
-import * as ProfileService from "../../../services/profile-service";
 import UnifiedService from "../../../services/unified-service";
 import type { UnifiedModpackVersionsResponse } from "../../../types/unified";
 import { useProfileDuplicateStore } from "../../../store/profile-duplicate-store";
@@ -70,33 +53,27 @@ import { useResolvedLoaderVersion } from "../../../hooks/useResolvedLoaderVersio
 import { Button } from "../../ui/buttons/Button";
 import { ProfileIconV2 } from "../ProfileIconV2";
 import { ExportProfileModal } from "../ExportProfileModal";
+import { useProfileMenuItems } from "../../../hooks/useProfileMenuItems";
 import { ModpackVersionsModal } from "../../modals/ModpackVersionsModal";
 import { useDeleteProfile } from "../../../hooks/useDeleteProfile";
-import {
-  SettingsContextMenu,
-  type ContextMenuItem,
-} from "../../ui/SettingsContextMenu";
+import { SettingsContextMenu, menuBelow } from "../../ui/SettingsContextMenu";
 import { Tooltip } from "../../ui/Tooltip";
 
-import {
-  ProfileLeftRailV3,
-  type NavKey,
-  contentTabOf,
-} from "./ProfileLeftRailV3";
+import { ProfileLeftRailV3, type NavKey, contentTabOf } from "./ProfileLeftRailV3";
+import { RailHeader, RailPanel } from "../../ads/AdRail";
 import { EditableChipV3 } from "./chips/EditableChipV3";
+import { useVersionChangeDialog } from "./chips/useVersionChangeDialog";
 import { GameVersionPickerV3 } from "./chips/GameVersionPickerV3";
 import { LoaderBadgeV3 } from "./chips/LoaderBadgeV3";
 import { LoaderVersionPickerV3 } from "./chips/LoaderVersionPickerV3";
 import { useHeroChipEditors } from "./chips/useHeroChipEditors";
 import { LocalContentTabV3 } from "./tabs/LocalContentTabV3";
+import { FilesTabV3 } from "./tabs/FilesTabV3";
 import { WorldsTabV3 } from "./tabs/WorldsTabV3";
 import { ScreenshotsTabV3 } from "./tabs/ScreenshotsTabV3";
 import { LogsTabV3 } from "./tabs/LogsTabV3";
 import type { LocalContentItem } from "../../../hooks/useLocalContentManager";
-import { parseErrorMessage } from "../../../utils/error-utils";
-import { useContentCacheStore } from "../../../store/content-cache-store";
-
-const mainTabFor = (k: NavKey): string => (contentTabOf(k) ? "content" : k);
+import { contentCacheKey, useContentCacheStore } from "../../../store/content-cache-store";
 
 interface ProfileDetailViewV3Props {
   profile: Profile;
@@ -106,39 +83,11 @@ interface ProfileDetailViewV3Props {
 }
 
 // ─── Atoms ─────────────────────────────────────────────────────────────────
-const Chip: React.FC<{ icon?: string; children: React.ReactNode }> = ({
-  icon,
-  children,
-}) => (
-  <span className="inline-flex items-center gap-2 px-3 py-1.5 rounded-lg bg-black/30 border border-white/10 text-sm text-white/75 font-minecraft">
-    {icon && <Icon icon={icon} className="w-4 h-4 flex-shrink-0" />}
-    {children}
+const Stat: React.FC<{ icon: string; label: string; value: string }> = ({ icon, label, value }) => (
+  <span aria-label={label} className="inline-flex items-center gap-1.5">
+    <Icon icon={icon} className="w-3.5 h-3.5 flex-shrink-0" />
+    {value}
   </span>
-);
-
-const Stat: React.FC<{
-  icon: string;
-  label: string;
-  value: string;
-  muted?: boolean;
-}> = ({ icon, label, value, muted }) => (
-  <div className="flex items-center gap-3 px-4 py-2.5 rounded-lg bg-black/30 border border-white/10 hover:border-white/20 transition-colors min-w-[160px] max-w-[240px]">
-    <Icon
-      icon={icon}
-      className={`w-5 h-5 flex-shrink-0 ${muted ? "text-white/25" : "text-white/60"}`}
-    />
-    <div className="flex flex-col leading-tight min-w-0">
-      <span className="text-xs uppercase tracking-wider text-white/50 font-minecraft">
-        {label}
-      </span>
-      <span
-        className={`text-sm font-minecraft truncate ${muted ? "text-white/40" : "text-white/95"}`}
-        title={value}
-      >
-        {value}
-      </span>
-    </div>
-  </div>
 );
 
 // ─── Main ──────────────────────────────────────────────────────────────────
@@ -149,11 +98,10 @@ export function ProfileDetailViewV3({
   initialNav,
 }: ProfileDetailViewV3Props) {
   const { t } = useTranslation();
+  const streamerMode = useStreamerMode();
   const navigate = useNavigate();
   const [currentProfile, setCurrentProfile] = useState<Profile>(profile);
-  const [activeNavItem, setActiveNavItem] = useState<NavKey>(
-    initialNav ?? "mods",
-  );
+  const [activeNavItem, setActiveNavItem] = useState<NavKey>(initialNav ?? "mods");
 
   // Inline-edit chip editors — owns fetchers + save + lock state
   const chipEditors = useHeroChipEditors(currentProfile, setCurrentProfile);
@@ -161,102 +109,69 @@ export function ProfileDetailViewV3({
   // Group-chip draft input (persisted-on-Save via chipEditors.saveGroup)
   const [groupDraft, setGroupDraft] = useState<string>(profile.group ?? "");
 
-  useEffect(() => {
-    setDiscordState("Editing a Profile");
-  }, []);
+  useEffect(() => { setDiscordState("Editing a Profile"); }, []);
 
   // Context menu state
   const [isContextMenuOpen, setIsContextMenuOpen] = useState(false);
+  const [contentRevision, setContentRevision] = useState(0);
   const contextMenuId = `profile-detail-v3-${profile.id}`;
-  const [contextMenuPosition, setContextMenuPosition] = useState({
-    x: 0,
-    y: 0,
-  });
+  const [contextMenuPosition, setContextMenuPosition] = useState({ x: 0, y: 0 });
   const moreButtonRef = useRef<HTMLButtonElement>(null);
 
   const { requestDelete, deleteDialog } = useDeleteProfile();
 
-  const [modpackVersions, setModpackVersions] =
-    useState<UnifiedModpackVersionsResponse | null>(() => {
-      const source = profile.modpack_info?.source;
-      if (!source) return null;
-      return (
-        useContentCacheStore
-          .getState()
-          .getModpackVersions(JSON.stringify(source)) ?? null
-      );
-    });
+  const [modpackVersions, setModpackVersions] = useState<UnifiedModpackVersionsResponse | null>(() => {
+    const source = profile.modpack_info?.source;
+    if (!source) return null;
+    return useContentCacheStore.getState().getModpackVersions(JSON.stringify(source)) ?? null;
+  });
 
   const { showModal, hideModal } = useGlobalModal();
   const { openContextMenuId, setOpenContextMenuId } = useThemeStore();
   const { fetchProfiles } = useProfileStore();
-  const { setActiveMainTab: setDragDropMainTab } = useAppDragDropStore();
+  const storedProfile = useProfileStore((s) => s.profiles.find((p) => p.id === profile.id));
+  const { last_played: lastPlayed, playtime_seconds: playtimeSeconds } = storedProfile ?? currentProfile;
+  const setOpenProfileId = useAppDragDropStore((state) => state.setOpenProfileId);
   const { openModal: openDuplicateModal } = useProfileDuplicateStore();
 
   const accounts = useMinecraftAuthStore((state) => state.accounts);
   const preferredAccount = currentProfile.preferred_account_id
-    ? accounts.find((acc) => acc.id === currentProfile.preferred_account_id)
+    ? accounts.find(acc => acc.id === currentProfile.preferred_account_id)
     : null;
-  const preferredAccountAvatarUrl = usePlayerAvatar({
-    uuid: preferredAccount?.id,
-    overlay: true,
-  });
 
-  const { isLaunching, statusMessage, handleLaunch, handleQuickPlayLaunch } =
-    useProfileLaunch({
-      profileId: profile.id,
-      onLaunchSuccess: () => {},
-      onLaunchError: (error) =>
-        console.error("[V3] Profile launch error:", error),
-    });
+  const { isLaunching, statusMessage, handleLaunch, handleQuickPlayLaunch } = useProfileLaunch({
+    profileId: profile.id,
+    onLaunchSuccess: () => {},
+    onLaunchError: (error) => console.error("[V3] Profile launch error:", error),
+  });
 
   // ── Handlers ──────────────────────────────────────────────────────────────
   const getGenericDisplayFileName = useCallback(
-    (item: LocalContentItem) =>
-      item.modrinth_info?.name || item.curseforge_info?.name || item.filename,
+    (item: LocalContentItem) => item.modrinth_info?.name || item.curseforge_info?.name || item.filename,
     [],
   );
 
   // Stub — tabs handle their own refresh; mirrors V2's handleRefresh noop.
   const handleRefresh = useCallback(() => {}, []);
 
-  const refreshNoRiskMods = useCallback(async () => {
-    try {
-      await fetchProfiles();
-      setCurrentProfile((prev) => ({ ...prev }));
-    } catch (err) {
-      console.error("[V3] Failed to refresh profile data:", err);
-    }
-  }, [fetchProfiles]);
-
   const contentTab = contentTabOf(activeNavItem);
+  const listsMods = contentTab?.contentType === "Mod" || contentTab?.contentType === "NoRiskMod";
 
-  const handleLaunchRequest = useCallback(
-    async (params: {
-      profileId: string;
-      quickPlaySingleplayer?: string;
-      quickPlayMultiplayer?: string;
-    }) => {
-      if (params.quickPlaySingleplayer) {
-        toast.success(
-          t("profiles.toast.launching_world", {
-            name: params.quickPlaySingleplayer,
-          }),
-        );
-        handleQuickPlayLaunch(params.quickPlaySingleplayer, undefined);
-      } else if (params.quickPlayMultiplayer) {
-        toast.success(
-          t("profiles.toast.joining_server", {
-            name: params.quickPlayMultiplayer,
-          }),
-        );
-        handleQuickPlayLaunch(undefined, params.quickPlayMultiplayer);
-      } else {
-        handleQuickPlayLaunch(undefined, undefined);
-      }
-    },
-    [handleQuickPlayLaunch, t],
-  );
+  const handleLaunchRequest = useCallback(async (params: {
+    profileId: string;
+    quickPlaySingleplayer?: string;
+    quickPlayMultiplayer?: string;
+  }) => {
+    if (params.quickPlaySingleplayer) {
+      toast.success(t('profiles.toast.launching_world', { name: params.quickPlaySingleplayer }));
+      handleQuickPlayLaunch(params.quickPlaySingleplayer, undefined);
+    } else if (params.quickPlayMultiplayer) {
+      toast.success(streamerMode ? t('profiles.toast.joining_hidden_server') : t('profiles.toast.joining_server', { name: params.quickPlayMultiplayer }));
+      handleQuickPlayLaunch(undefined, params.quickPlayMultiplayer);
+    } else {
+      handleQuickPlayLaunch(undefined, undefined);
+    }
+  }, [handleQuickPlayLaunch, t, streamerMode]);
 
   const handleDeleteProfile = useCallback(async () => {
     if (await requestDelete(currentProfile)) {
@@ -265,35 +180,23 @@ export function ProfileDetailViewV3({
   }, [currentProfile, navigate, requestDelete]);
 
   const handleOpenExportModal = useCallback(() => {
-    showModal(
-      `export-profile-${currentProfile.id}`,
+    showModal(`export-profile-${currentProfile.id}`, (
       <ExportProfileModal
         profile={currentProfile}
         isOpen={true}
         onClose={() => hideModal(`export-profile-${currentProfile.id}`)}
-      />,
-    );
+      />
+    ));
   }, [currentProfile, showModal, hideModal]);
 
-  const handleOpenFolder = useCallback(async () => {
-    const openPromise = ProfileService.openProfileFolder(currentProfile.id);
-    toast.promise(openPromise, {
-      loading: t("profiles.openingFolder", { name: currentProfile.name }),
-      success: t("profiles.openFolderSuccess", { name: currentProfile.name }),
-      error: (err) => {
-        const message = parseErrorMessage(err);
-        return t("profiles.openFolderError", { error: message });
-      },
-    });
-  }, [currentProfile, t]);
+  const handleOpenFolder = useCallback(() => openProfileFolder(currentProfile.id), [currentProfile.id]);
 
   const handleDuplicateProfile = useCallback(() => {
     openDuplicateModal(currentProfile);
   }, [currentProfile, openDuplicateModal]);
 
   const handleOpenModpackVersionsModal = useCallback(() => {
-    showModal(
-      `modpack-versions-${currentProfile.id}`,
+    showModal(`modpack-versions-${currentProfile.id}`, (
       <ModpackVersionsModal
         isOpen={true}
         onClose={() => hideModal(`modpack-versions-${currentProfile.id}`)}
@@ -304,95 +207,57 @@ export function ProfileDetailViewV3({
           try {
             await fetchProfiles();
             const updatedProfiles = useProfileStore.getState().profiles;
-            const updatedProfile = updatedProfiles.find(
-              (p) => p.id === currentProfile.id,
-            );
+            const updatedProfile = updatedProfiles.find(p => p.id === currentProfile.id);
             if (updatedProfile) setCurrentProfile(updatedProfile);
           } catch (err) {
-            console.error(
-              "[V3] Failed to refresh profile data after modpack switch:",
-              err,
-            );
+            console.error("[V3] Failed to refresh profile data after modpack switch:", err);
           }
         }}
-      />,
-    );
+      />
+    ));
   }, [currentProfile, showModal, hideModal, modpackVersions, fetchProfiles]);
 
+  const { isChecking: isCheckingVersion, openVersionChange } = useVersionChangeDialog({
+    profile: currentProfile,
+    saveGameVersion: chipEditors.saveGameVersion,
+    onModsChanged: () => {
+      useContentCacheStore.getState().invalidate(contentCacheKey(currentProfile.id, "Mod"));
+      setContentRevision((revision) => revision + 1);
+    },
+  });
+
+  const changeGameVersion = (version: string) => {
+    if (version === currentProfile.game_version) return;
+    void (isVanillaLoader ? chipEditors.saveGameVersion(version) : openVersionChange(version));
+  };
+
   // ── Context menu items ────────────────────────────────────────────────────
-  const contextMenuItems: ContextMenuItem[] = [
-    {
-      id: "edit",
-      label: t("profiles.editProfile"),
-      icon: "solar:settings-bold",
-      onClick: () => onEdit(),
+  const contextMenuItems = useProfileMenuItems(currentProfile, {
+    onDelete: () => handleDeleteProfile(),
+    onEdit: () => onEdit(),
+    modpackVersions,
+    onModpackSwitched: () => {
+      const updated = useProfileStore.getState().profiles.find((p) => p.id === currentProfile.id);
+      if (updated) setCurrentProfile(updated);
     },
-    {
-      id: "duplicate",
-      label: t("profiles.duplicate"),
-      icon: "solar:copy-bold",
-      onClick: () => handleDuplicateProfile(),
-    },
-    {
-      id: "export",
-      label: t("profiles.export"),
-      icon: "solar:download-bold",
-      onClick: () => handleOpenExportModal(),
-    },
-    ...(currentProfile.modpack_info && modpackVersions
-      ? [
-          {
-            id: "modpack-versions",
-            label: t("profiles.modpackVersions"),
-            icon: "solar:archive-bold",
-            onClick: () => handleOpenModpackVersionsModal(),
-          },
-        ]
-      : []),
-    {
-      id: "open-folder",
-      label: t("profiles.openFolder"),
-      icon: "solar:folder-bold",
-      onClick: () => handleOpenFolder(),
-    },
-    {
-      id: "delete",
-      label: t("profiles.delete"),
-      icon: "solar:trash-bin-trash-bold",
-      destructive: true,
-      separator: true,
-      onClick: () => handleDeleteProfile(),
-    },
-  ];
+  });
 
-  const toggleContextMenu = useCallback(
-    (event?: React.MouseEvent<HTMLButtonElement>) => {
-      event?.preventDefault();
-      event?.stopPropagation();
+  const toggleContextMenu = useCallback((event?: React.MouseEvent<HTMLButtonElement>) => {
+    event?.preventDefault();
+    event?.stopPropagation();
 
-      if (openContextMenuId && openContextMenuId !== contextMenuId) {
-        setOpenContextMenuId(null);
-      }
+    if (openContextMenuId && openContextMenuId !== contextMenuId) {
+      setOpenContextMenuId(null);
+    }
 
-      const newState = !isContextMenuOpen;
-      setIsContextMenuOpen(newState);
-      setOpenContextMenuId(newState ? contextMenuId : null);
+    const newState = !isContextMenuOpen;
+    setIsContextMenuOpen(newState);
+    setOpenContextMenuId(newState ? contextMenuId : null);
 
-      if (!isContextMenuOpen && event?.currentTarget) {
-        const buttonRect = event.currentTarget.getBoundingClientRect();
-        const containerRect = event.currentTarget
-          .closest(".relative")
-          ?.getBoundingClientRect();
-        if (containerRect) {
-          setContextMenuPosition({
-            x: buttonRect.right - containerRect.left - 200,
-            y: buttonRect.bottom - containerRect.top + 4,
-          });
-        }
-      }
-    },
-    [openContextMenuId, contextMenuId, isContextMenuOpen, setOpenContextMenuId],
-  );
+    if (!isContextMenuOpen && event?.currentTarget) {
+      setContextMenuPosition(menuBelow(event.currentTarget));
+    }
+  }, [openContextMenuId, contextMenuId, isContextMenuOpen, setOpenContextMenuId]);
 
   // ── Effects ───────────────────────────────────────────────────────────────
   useEffect(() => {
@@ -401,11 +266,9 @@ export function ProfileDetailViewV3({
   }, [profile]);
 
   useEffect(() => {
-    setDragDropMainTab(mainTabFor(activeNavItem));
-    return () => {
-      setDragDropMainTab(null);
-    };
-  }, [activeNavItem, setDragDropMainTab]);
+    setOpenProfileId(profile.id);
+    return () => setOpenProfileId(null);
+  }, [profile.id, setOpenProfileId]);
 
   // Modpack-Versions beim Mount laden bzw. wenn sich die Modpack-Quelle aendert.
   // Deps sind serialisiert statt Objekt-Identitaet, damit der Effect nicht bei
@@ -421,67 +284,37 @@ export function ProfileDetailViewV3({
     (async () => {
       try {
         const versions = await UnifiedService.getModpackVersions(modpackSource);
-        if (modpackSourceKey)
-          useContentCacheStore
-            .getState()
-            .setModpackVersions(modpackSourceKey, versions);
+        if (modpackSourceKey) useContentCacheStore.getState().setModpackVersions(modpackSourceKey, versions);
         if (!cancelled) setModpackVersions(versions);
       } catch (err) {
         console.error("[V3] Failed to refresh modpack versions:", err);
       }
     })();
-    return () => {
-      cancelled = true;
-    };
+    return () => { cancelled = true; };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [modpackSourceKey]);
 
   useEffect(() => {
-    if (
-      openContextMenuId &&
-      openContextMenuId !== contextMenuId &&
-      isContextMenuOpen
-    ) {
+    if (openContextMenuId && openContextMenuId !== contextMenuId && isContextMenuOpen) {
       setIsContextMenuOpen(false);
     }
   }, [openContextMenuId, contextMenuId, isContextMenuOpen]);
 
-  // Disk usage: fetch once per profile, also refetch when a session ends
-  // (Playtime-Wert hat sich dann geändert, plausibel dass sich auch Dateien änderten).
-  const [diskSize, setDiskSize] = useState<number | null>(
-    () => useContentCacheStore.getState().getDiskSize(profile.id) ?? null,
-  );
-  useEffect(() => {
-    let cancelled = false;
-    ProfileService.getProfileDiskSize(currentProfile.id)
-      .then((size) => {
-        useContentCacheStore.getState().setDiskSize(currentProfile.id, size);
-        if (!cancelled) setDiskSize(size);
-      })
-      .catch((err) => {
-        console.warn("[V3] Failed to fetch disk size:", err);
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [currentProfile.id, currentProfile.playtime_seconds]);
 
   const resolvedLoaderVersion = useResolvedLoaderVersion(currentProfile);
 
   // ── Render ────────────────────────────────────────────────────────────────
   const hasModpack = !!currentProfile.modpack_info;
-  const isVanillaLoader =
-    !currentProfile.loader || currentProfile.loader === "vanilla";
-  const modpackLabel = modpackVersions?.installed_version
-    ? `${modpackVersions.installed_version.name ?? t("profiles.v3.stats.modpack")}`
-    : hasModpack
-      ? t("profiles.v3.stats.modpack")
-      : t("profiles.v3.time.placeholder");
-  const modpackVersionNumber =
-    modpackVersions?.installed_version?.version_number ?? null;
+  const isVanillaLoader = !currentProfile.loader || currentProfile.loader === "vanilla";
+  const installedModpackVersion = modpackVersions?.installed_version;
+  const modpackLabel = installedModpackVersion
+    ? shortModpackVersion(installedModpackVersion.version_number)
+    : t("profiles.v3.stats.modpack");
 
   return (
     <div className="h-full flex flex-col overflow-hidden relative">
+      <RailHeader>
+        <div className="border-b border-white/5">
       {/* ── Top Bar ─────────────────────────────────────────────────────── */}
       <div className="flex items-center justify-between px-5 h-11 border-b border-white/5 flex-shrink-0">
         <button
@@ -489,33 +322,23 @@ export function ProfileDetailViewV3({
           className="flex items-center gap-2 text-white/60 hover:text-white transition-colors"
         >
           <Icon icon="solar:arrow-left-linear" className="w-4 h-4" />
-          <span className="text-xs font-minecraft uppercase tracking-wider">
-            {t("profiles.back")}
-          </span>
+          <span className="text-xs font-minecraft uppercase tracking-wider">{t('profiles.back')}</span>
           <span className="text-white/30">/</span>
           <span
             className="text-xs font-minecraft text-white/80 normal-case max-w-[240px] truncate"
-            dangerouslySetInnerHTML={{
-              __html: parseMotdToHtml(currentProfile.name || currentProfile.id),
-            }}
+            dangerouslySetInnerHTML={{ __html: parseMotdToHtml(currentProfile.name || currentProfile.id) }}
           />
         </button>
 
         <div className="flex items-center gap-1 relative">
           <button
-            onClick={() =>
-              navigate("/sync-packs", {
-                state: { fromProfileId: currentProfile.id },
-              })
-            }
+            onClick={() => navigate("/sync-packs", { state: { fromProfileId: currentProfile.id } })}
             className="flex items-center gap-1.5 px-2 py-1 rounded hover:bg-white/5 text-white/50 hover:text-white transition-colors"
           >
-            <span className="text-xs font-minecraft uppercase tracking-wider">
-              {t("syncPacks.title")}
-            </span>
+            <span className="text-xs font-minecraft uppercase tracking-wider">{t('syncPacks.title')}</span>
           </button>
           <div className="w-px h-5 bg-white/10 mx-1" />
-          <Tooltip content={t("profiles.openFolder")} position="top" delay={0}>
+          <Tooltip content={t('profiles.openFolder')} position="top" delay={0}>
             <button
               onClick={handleOpenFolder}
               className="p-2 rounded hover:bg-white/5 text-white/50 hover:text-white transition-colors"
@@ -523,7 +346,7 @@ export function ProfileDetailViewV3({
               <Icon icon="solar:folder-linear" className="w-4 h-4" />
             </button>
           </Tooltip>
-          <Tooltip content={t("profiles.duplicate")} position="top" delay={0}>
+          <Tooltip content={t('profiles.duplicate')} position="top" delay={0}>
             <button
               onClick={handleDuplicateProfile}
               className="p-2 rounded hover:bg-white/5 text-white/50 hover:text-white transition-colors"
@@ -531,7 +354,7 @@ export function ProfileDetailViewV3({
               <Icon icon="solar:copy-linear" className="w-4 h-4" />
             </button>
           </Tooltip>
-          <Tooltip content={t("profiles.export")} position="top" delay={0}>
+          <Tooltip content={t('profiles.export')} position="top" delay={0}>
             <button
               onClick={handleOpenExportModal}
               className="p-2 rounded hover:bg-white/5 text-white/50 hover:text-white transition-colors"
@@ -540,7 +363,7 @@ export function ProfileDetailViewV3({
             </button>
           </Tooltip>
           <div className="w-px h-5 bg-white/10 mx-1" />
-          <Tooltip content={t("profiles.moreOptions")} position="top" delay={0}>
+          <Tooltip content={t('profiles.moreOptions')} position="top" delay={0}>
             <button
               ref={moreButtonRef}
               onClick={toggleContextMenu}
@@ -560,57 +383,62 @@ export function ProfileDetailViewV3({
               setOpenContextMenuId(null);
             }}
             triggerButtonRef={moreButtonRef}
+            compact
           />
         </div>
       </div>
 
       {/* ── Hero ────────────────────────────────────────────────────────── */}
-      <div className="px-5 pt-5 pb-4 flex-shrink-0">
-        <div className="flex items-start gap-5">
+      <div className="px-5 py-2.5 flex-shrink-0">
+        <div className="flex items-center gap-4">
           {/* Icon + loader overlay */}
           <div className="relative flex-shrink-0">
-            <ProfileIconV2
-              profile={currentProfile}
-              size="lg"
-              className="w-24 h-24 rounded-lg ring-1 ring-white/10"
-            />
+            <ProfileIconV2 profile={currentProfile} size="lg" className="w-16 h-16 rounded-lg ring-1 ring-white/10" />
             <LoaderBadgeV3
               loader={currentProfile.loader}
               disabled={chipEditors.isLocked}
               disabledReason={chipEditors.lockReason}
-              onChange={(loader) => {
-                void chipEditors.saveLoader(loader);
-              }}
+              onChange={(loader) => { void chipEditors.saveLoader(loader); }}
             />
           </div>
 
           {/* Identity + chips */}
-          <div className="flex-1 min-w-0 pt-1">
-            <h1
-              className="font-minecraft text-3xl text-white normal-case truncate"
-              dangerouslySetInnerHTML={{
-                __html: parseMotdToHtml(
-                  currentProfile.name || currentProfile.id,
-                ),
-              }}
-            />
-            <div className="flex flex-wrap items-center gap-1.5 mt-2">
+          <div className="flex-1 min-w-0">
+            <div className="flex items-baseline gap-3 min-w-0">
+              <h1
+                className="font-minecraft text-2xl text-white normal-case truncate"
+                dangerouslySetInnerHTML={{ __html: parseMotdToHtml(currentProfile.name || currentProfile.id) }}
+              />
+              {isLaunching && statusMessage ? (
+                <span className="flex items-center gap-1.5 min-w-0 text-sm font-minecraft text-emerald-300/90 animate-in fade-in duration-200">
+                  <Icon icon="svg-spinners:ring-resize" className="w-3.5 h-3.5 flex-shrink-0 self-center" />
+                  <span className="truncate" title={statusMessage}>{statusMessage}</span>
+                </span>
+              ) : (
+                <span className="flex items-center gap-3 shrink-0 text-sm font-minecraft text-white/45 whitespace-nowrap">
+                  <Stat icon="solar:clock-circle-bold" label={t('profiles.sort.lastPlayed')} value={formatRelativeTime(lastPlayed)} />
+                  {!!playtimeSeconds && (
+                    <Stat icon="solar:hourglass-bold" label={t("profiles.v3.stats.playtime")} value={formatPlaytime(playtimeSeconds)} />
+                  )}
+                </span>
+              )}
+            </div>
+            <div className="flex flex-wrap items-center gap-1.5 mt-1.5">
               <EditableChipV3
                 icon="solar:gamepad-bold"
                 withSaveCancel={false}
                 width="w-64"
                 disabled={chipEditors.isLocked}
                 disabledReason={chipEditors.lockReason}
-                onOpen={() => {
-                  void chipEditors.loadMinecraftVersions();
-                }}
+                busyReason={isCheckingVersion ? t("profiles.versionChange.checking") : undefined}
+                onOpen={() => { void chipEditors.loadMinecraftVersions(); }}
                 renderEditor={({ close }) => (
                   <GameVersionPickerV3
                     currentVersion={currentProfile.game_version}
                     versions={chipEditors.mcVersions}
                     isLoading={chipEditors.mcLoading}
                     onSelect={(v) => {
-                      void chipEditors.saveGameVersion(v);
+                      changeGameVersion(v);
                       close();
                     }}
                   />
@@ -618,77 +446,61 @@ export function ProfileDetailViewV3({
               >
                 {currentProfile.game_version}
               </EditableChipV3>
-              {!isVanillaLoader &&
-                currentProfile.loader &&
-                (() => {
-                  // Resolve priority (matches Rust `ModloaderFactory::resolve_loader_version`):
-                  //   1. settings.use_overwrite_loader_version + overwrite_loader_version
-                  //   2. selected_norisk_pack policy
-                  //   3. profile.loader_version (stored)
-                  //   4. auto-fetch latest from loader API
-                  // `resolvedLoaderVersion` already encapsulates this, so it's the
-                  // only source of truth for display + picker-highlight. Stored
-                  // is just a last-resort fallback if resolve hasn't answered yet
-                  // (network failure, vanilla check races, …).
-                  const resolved = resolvedLoaderVersion?.version ?? null;
-                  const stored = currentProfile.loader_version ?? null;
-                  const effectiveVersion = resolved || stored;
-                  // `reason: "not_resolved"` with no effective version means the
-                  // loader's API has no releases for this MC (e.g. Quilt for
-                  // 26.x today) — surface it explicitly instead of the useless
-                  // "latest" placeholder.
-                  const notSupported =
-                    resolvedLoaderVersion?.reason === "not_resolved" &&
-                    !effectiveVersion;
-                  const stripped =
-                    effectiveVersion?.replace(/\s*\(stable\)\s*$/i, "") ?? null;
-                  const displayVersion = notSupported
-                    ? t("profiles.v3.chips.loaderVersion.notSupported")
-                    : stripped || t("profiles.v3.chips.loaderVersion.latest");
-                  return (
-                    <EditableChipV3
-                      icon="solar:box-bold"
-                      withSaveCancel={false}
-                      width="w-48"
-                      disabled={chipEditors.isLocked}
-                      disabledReason={chipEditors.lockReason}
-                      onOpen={() => {
-                        void chipEditors.loadLoaderVersions(
-                          currentProfile.loader!,
-                          currentProfile.game_version,
-                        );
-                      }}
-                      renderEditor={({ close }) => (
-                        <LoaderVersionPickerV3
-                          loader={currentProfile.loader!}
-                          currentVersion={effectiveVersion}
-                          resolvedSource={resolvedLoaderVersion?.reason}
-                          versions={chipEditors.loaderVersions}
-                          isLoading={chipEditors.loaderLoading}
-                          onSelect={(v) => {
-                            void chipEditors.saveLoaderVersion(v);
-                            close();
-                          }}
-                        />
-                      )}
-                    >
-                      <span
-                        className={
-                          notSupported ? "italic text-white/50" : undefined
-                        }
-                      >
-                        {displayVersion}
-                      </span>
-                    </EditableChipV3>
-                  );
-                })()}
+              {!isVanillaLoader && currentProfile.loader && (() => {
+                // Resolve priority (matches Rust `ModloaderFactory::resolve_loader_version`):
+                //   1. settings.use_overwrite_loader_version + overwrite_loader_version
+                //   2. selected_norisk_pack policy
+                //   3. profile.loader_version (stored)
+                //   4. auto-fetch latest from loader API
+                // `resolvedLoaderVersion` already encapsulates this, so it's the
+                // only source of truth for display + picker-highlight. Stored
+                // is just a last-resort fallback if resolve hasn't answered yet
+                // (network failure, vanilla check races, …).
+                const resolved = resolvedLoaderVersion?.version ?? null;
+                const stored = currentProfile.loader_version ?? null;
+                const effectiveVersion = resolved || stored;
+                // `reason: "not_resolved"` with no effective version means the
+                // loader's API has no releases for this MC — surface it
+                // explicitly instead of the useless "latest" placeholder.
+                const notSupported =
+                  resolvedLoaderVersion?.reason === "not_resolved" && !effectiveVersion;
+                const stripped = effectiveVersion?.replace(/\s*\(stable\)\s*$/i, "") ?? null;
+                const displayVersion = notSupported
+                  ? t("profiles.v3.chips.loaderVersion.notSupported")
+                  : stripped || t("profiles.v3.chips.loaderVersion.latest");
+                return (
+                  <EditableChipV3
+                    icon="solar:box-bold"
+                    withSaveCancel={false}
+                    width="w-48"
+                    disabled={chipEditors.isLocked}
+                    disabledReason={chipEditors.lockReason}
+                    onOpen={() => { void chipEditors.loadLoaderVersions(currentProfile.loader!, currentProfile.game_version); }}
+                    renderEditor={({ close }) => (
+                      <LoaderVersionPickerV3
+                        loader={currentProfile.loader!}
+                        currentVersion={effectiveVersion}
+                        resolvedSource={resolvedLoaderVersion?.reason}
+                        versions={chipEditors.loaderVersions}
+                        isLoading={chipEditors.loaderLoading}
+                        onSelect={(v) => {
+                          void chipEditors.saveLoaderVersion(v);
+                          close();
+                        }}
+                      />
+                    )}
+                  >
+                    <span className={notSupported ? "italic text-white/50" : undefined}>
+                      {displayVersion}
+                    </span>
+                  </EditableChipV3>
+                );
+              })()}
               <EditableChipV3
                 icon="solar:folder-bold"
                 disabled={chipEditors.isLocked}
                 disabledReason={chipEditors.lockReason}
-                onSave={() => {
-                  void chipEditors.saveGroup(groupDraft);
-                }}
+                onSave={() => { void chipEditors.saveGroup(groupDraft); }}
                 onCancel={() => setGroupDraft(currentProfile.group ?? "")}
                 renderEditor={({ commit }) => (
                   <div className="px-2 pt-2 pb-1">
@@ -697,86 +509,88 @@ export function ProfileDetailViewV3({
                       type="text"
                       value={groupDraft}
                       onChange={(e) => setGroupDraft(e.target.value)}
-                      onKeyDown={(e) => {
-                        if (e.key === "Enter") commit();
-                      }}
+                      onKeyDown={(e) => { if (e.key === "Enter") commit(); }}
                       placeholder={t("profiles.v3.chips.group.placeholder")}
                       className="w-full h-7 px-2 rounded bg-white/5 border border-white/10 focus:border-white/25 outline-none text-xs text-white placeholder:text-white/30 font-minecraft"
                     />
                   </div>
                 )}
               >
-                {currentProfile.group || (
-                  <span className="italic text-white/40">
-                    {t("profiles.v3.chips.group.empty")}
-                  </span>
-                )}
+                {currentProfile.group || <span className="italic text-white/40">{t("profiles.v3.chips.group.empty")}</span>}
               </EditableChipV3>
-              {hasModpack &&
-                (() => {
-                  const versionsReady = !!modpackVersions;
-                  const tooltip = !versionsReady
-                    ? t("profiles.v3.chips.modpack.loading")
-                    : modpackVersionNumber
-                      ? `${modpackLabel} · ${modpackVersionNumber}`
-                      : modpackLabel;
-                  return (
-                    <Tooltip content={tooltip}>
-                      <button
-                        type="button"
-                        disabled={!versionsReady}
-                        onClick={() =>
-                          versionsReady && handleOpenModpackVersionsModal()
-                        }
-                        className={`group inline-flex items-center gap-2 px-3 py-1.5 rounded-lg border text-sm font-minecraft transition-colors max-w-[280px] ${
-                          !versionsReady
-                            ? "bg-black/20 border-white/5 text-white/30 cursor-wait"
-                            : "bg-black/30 border-white/10 text-white/75 hover:bg-black/40 hover:border-white/20 hover:text-white cursor-pointer"
-                        }`}
-                      >
-                        <Icon
-                          icon="solar:widget-bold"
-                          className="w-4 h-4 flex-shrink-0"
-                        />
-                        <span className="truncate">{modpackLabel}</span>
-                        {modpackVersionNumber && (
-                          <span className="text-white/40 flex-shrink-0">
-                            · {modpackVersionNumber}
-                          </span>
-                        )}
-                        {versionsReady && (
-                          <Icon
-                            icon="solar:pen-linear"
-                            className="w-3.5 h-3.5 ml-0.5 flex-shrink-0 opacity-40 group-hover:opacity-80 transition-opacity"
-                          />
-                        )}
-                      </button>
-                    </Tooltip>
-                  );
-                })()}
-              {preferredAccount && (
-                <Tooltip
-                  content={t("profiles.launchWith", {
-                    account: preferredAccount.username,
-                  })}
-                >
-                  <span className="inline-flex items-center gap-2 px-3 py-1.5 rounded-lg bg-black/30 border border-white/10 text-sm text-white/75 font-minecraft">
-                    {preferredAccountAvatarUrl ? (
-                      <img
-                        src={preferredAccountAvatarUrl}
-                        alt={preferredAccount.username}
-                        className="w-4 h-4 rounded-sm flex-shrink-0"
-                        style={{ imageRendering: "pixelated" }}
-                      />
-                    ) : (
-                      <Icon
-                        icon="solar:user-bold"
-                        className="w-4 h-4 flex-shrink-0"
-                      />
+              {hasModpack && (() => {
+                const versionsReady = !!modpackVersions;
+                return (
+                  <button
+                    type="button"
+                    disabled={!versionsReady}
+                    onClick={() => versionsReady && handleOpenModpackVersionsModal()}
+                    className={`group relative inline-flex items-center gap-2 px-3 py-1.5 rounded-lg border text-sm font-minecraft transition-colors max-w-[280px] ${
+                      !versionsReady
+                        ? "bg-black/20 border-white/5 text-white/30 cursor-wait"
+                        : "bg-black/30 border-white/10 text-white/75 hover:bg-black/40 hover:border-white/20 hover:text-white cursor-pointer"
+                    }`}
+                  >
+                    <Icon icon="solar:widget-bold" className="w-4 h-4 flex-shrink-0" />
+                    <span className="truncate">{modpackLabel}</span>
+                    {modpackVersions?.updates_available && (
+                      <span title={t("modpack_versions.updates_available")} className="absolute -right-1 -top-1 w-2 h-2 rounded-full bg-emerald-400" />
                     )}
+                    <Icon
+                      icon="solar:pen-linear"
+                      className="w-3.5 h-3.5 ml-0.5 flex-shrink-0 opacity-40 group-hover:opacity-80 transition-opacity"
+                    />
+                  </button>
+                );
+              })()}
+              {preferredAccount && (
+                <EditableChipV3
+                  withSaveCancel={false}
+                  width="w-64"
+                  renderEditor={({ close }) => (
+                    <div className="py-1">
+                      {[null, ...accounts].map((account) => {
+                        const selected = (account?.id ?? null) === (currentProfile.preferred_account_id ?? null);
+                        return (
+                          <button
+                            key={account?.id ?? "active"}
+                            type="button"
+                            onClick={() => {
+                              void chipEditors.savePreferredAccount(account?.id ?? null);
+                              close();
+                            }}
+                            className={`w-full flex items-center gap-2.5 px-3 py-1.5 text-left font-minecraft text-sm transition-colors ${
+                              selected ? "bg-white/10 text-white" : "text-white/70 hover:bg-white/5 hover:text-white"
+                            }`}
+                          >
+                            <span className="w-6 h-6 shrink-0 rounded overflow-hidden bg-black/40 flex items-center justify-center">
+                              {account ? (
+                                <AccountAvatar uuid={account.id} name={account.username} />
+                              ) : (
+                                <Icon icon="solar:user-rounded-bold" className="w-4 h-4 text-white/50" />
+                              )}
+                            </span>
+                            <span className="flex-1 truncate normal-case">
+                              {account ? account.username : t("profiles.v3.chips.account.active")}
+                            </span>
+                            {selected && <Icon icon="solar:check-circle-bold" className="w-4 h-4 shrink-0" />}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  )}
+                >
+                  <span className="inline-flex items-center gap-2 normal-case">
+                    <span className="w-4 h-4 shrink-0 rounded-sm overflow-hidden bg-black/40 flex items-center justify-center">
+                      {preferredAccount ? (
+                        <AccountAvatar uuid={preferredAccount.id} name={preferredAccount.username} />
+                      ) : (
+                        <Icon icon="solar:user-rounded-bold" className="w-3 h-3 text-white/50" />
+                      )}
+                    </span>
                     {preferredAccount.username}
                   </span>
-                </Tooltip>
+                </EditableChipV3>
               )}
             </div>
           </div>
@@ -787,22 +601,16 @@ export function ProfileDetailViewV3({
               onClick={handleLaunch}
               variant={isLaunching ? "destructive" : "3d"}
               size="lg"
-              heightClassName="h-14"
-              widthClassName="w-[200px]"
-              icon={
-                <Icon
-                  icon={isLaunching ? "solar:stop-bold" : "solar:play-bold"}
-                  width="24"
-                  height="24"
-                />
-              }
+              heightClassName="h-12"
+              widthClassName="w-[150px]"
+              icon={<Icon icon={isLaunching ? "solar:stop-bold" : "solar:play-bold"} width="24" height="24" />}
             >
-              {isLaunching ? t("profiles.stop") : t("profiles.play")}
+              {isLaunching ? t('profiles.stop') : t('profiles.play')}
             </Button>
-            <Tooltip content={t("profiles.editProfile")}>
+            <Tooltip content={t('profiles.editProfile')}>
               <button
                 onClick={onEdit}
-                className="h-14 w-12 rounded-lg bg-white/[0.03] hover:bg-white/10 border border-white/10 text-white/60 hover:text-white flex items-center justify-center transition-colors"
+                className="h-12 w-12 rounded-lg bg-white/[0.03] hover:bg-white/10 border border-white/10 text-white/60 hover:text-white flex items-center justify-center transition-colors"
               >
                 <Icon icon="solar:settings-bold" className="w-5 h-5" />
               </button>
@@ -810,62 +618,17 @@ export function ProfileDetailViewV3({
           </div>
         </div>
 
-        {/* Stats-Strip — waehrend Launch durch Status-Card ersetzt. IDENTISCHER
-            Wrapper (flex + gap-2 + flex-wrap) damit die Row-Hoehe stabil bleibt
-            auch wenn die Stats auf schmalen Viewports wrappen. Launch-Card
-            nutzt EXAKT das Stat-Padding/-Struktur (px-3 py-2 + gap-2.5 +
-            leading-tight) damit 1:1 gleiche Pixel. */}
-        <div className="flex items-center gap-2 flex-wrap mt-5">
-          {isLaunching && statusMessage ? (
-            <div className="flex-1 flex items-center gap-3 px-4 py-2.5 rounded-lg bg-emerald-500/10 border border-emerald-400/25 min-w-[160px] animate-in fade-in duration-200">
-              <Icon
-                icon="svg-spinners:ring-resize"
-                className="w-5 h-5 text-emerald-300 flex-shrink-0"
-              />
-              <div className="flex flex-col leading-tight min-w-0">
-                <span className="text-xs uppercase tracking-wider text-emerald-300/70 font-minecraft">
-                  {t("profiles.card.starting")}
-                </span>
-                <span
-                  className="text-sm text-emerald-100/95 font-minecraft truncate"
-                  title={statusMessage}
-                >
-                  {statusMessage}
-                </span>
-              </div>
-            </div>
-          ) : (
-            <>
-              <Stat
-                icon="solar:clock-circle-bold"
-                label={t("profiles.sort.lastPlayed")}
-                value={formatRelativeTime(currentProfile.last_played)}
-              />
-              <Stat
-                icon="solar:hourglass-bold"
-                label={t("profiles.v3.stats.playtime")}
-                value={formatPlaytime(currentProfile.playtime_seconds)}
-                muted={!currentProfile.playtime_seconds}
-              />
-              <Stat
-                icon="solar:ssd-round-bold"
-                label={t("profiles.v3.stats.disk")}
-                value={diskSize == null ? "…" : formatBytes(diskSize)}
-                muted={diskSize == null || diskSize === 0}
-              />
-            </>
-          )}
-        </div>
       </div>
+        </div>
+      </RailHeader>
 
       {/* ── Body: Main + Right-Rail ─────────────────────────────────────── */}
-      <div
-        className={`flex-1 min-h-0 flex border-t border-white/5 ${activeNavItem === "logs" ? "" : "overflow-hidden"}`}
-      >
+      <div className={`flex-1 min-h-0 flex ${activeNavItem === "logs" ? "" : "overflow-hidden"}`}>
         <main className="flex-1 min-w-0 flex flex-col min-h-0">
           {contentTab && (
             <LocalContentTabV3<LocalContentItem>
               key={contentTab.key}
+              revision={contentRevision}
               profile={currentProfile}
               contentType={contentTab.contentType}
               getDisplayFileName={getGenericDisplayFileName}
@@ -873,13 +636,10 @@ export function ProfileDetailViewV3({
               itemTypeNamePlural={t(contentTab.pluralKey)}
               addContentButtonText={t(contentTab.addKey)}
               emptyStateIconOverride={contentTab.icon}
-              onRefreshRequired={
-                contentTab.contentType === "NoRiskMod"
-                  ? refreshNoRiskMods
-                  : handleRefresh
-              }
+              onRefreshRequired={listsMods ? fetchProfiles : handleRefresh}
             />
           )}
+
 
           {activeNavItem === "worlds" && (
             <WorldsTabV3
@@ -895,23 +655,24 @@ export function ProfileDetailViewV3({
           )}
 
           {activeNavItem === "logs" && (
-            <LogsTabV3
-              profile={currentProfile}
-              isActive={true}
-              onRefresh={handleRefresh}
-            />
+            <LogsTabV3 profile={currentProfile} isActive={true} onRefresh={handleRefresh} />
           )}
+
+          {activeNavItem === "files" && <FilesTabV3 profile={currentProfile} />}
         </main>
 
-        <ProfileLeftRailV3
-          profile={currentProfile}
-          activeNavItem={activeNavItem}
-          onNavChange={setActiveNavItem}
-        />
+        <RailPanel>
+          <ProfileLeftRailV3
+            profile={currentProfile}
+            activeNavItem={activeNavItem}
+            onNavChange={setActiveNavItem}
+          />
+        </RailPanel>
       </div>
 
       {/* ── Modals ──────────────────────────────────────────────────────── */}
       {deleteDialog}
+
     </div>
   );
 }

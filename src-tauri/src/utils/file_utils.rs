@@ -2,10 +2,58 @@ use crate::error::{AppError, Result};
 use async_zip::tokio::read::seek::ZipFileReader;
 use base64::{engine::general_purpose::STANDARD, Engine as _};
 use futures::AsyncReadExt;
-use log::debug;
+use log::{debug, warn};
+use std::collections::HashMap;
 use std::io::Write;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use tokio::fs::File;
+use tokio::io::{AsyncBufRead, AsyncSeek};
+
+pub const ONE_DAY: std::time::Duration = std::time::Duration::from_secs(24 * 60 * 60);
+
+pub async fn reveal_in_file_manager(path: PathBuf) -> Result<()> {
+    tokio::task::spawn_blocking(move || tauri_plugin_opener::reveal_item_in_dir(path))
+        .await
+        .map_err(|e| AppError::Other(format!("Could not show the file in its folder: {e}")))?
+        .map_err(|e| AppError::Other(format!("Could not show the file in its folder: {e}")))
+}
+
+pub async fn remove_older_than(dir: &Path, max_age: std::time::Duration) -> u32 {
+    remove_matching_older_than(dir, max_age, |_| true).await
+}
+
+pub async fn remove_matching_older_than(dir: &Path, max_age: std::time::Duration, matches: impl Fn(&Path) -> bool) -> u32 {
+    let mut removed = 0;
+    let Ok(mut entries) = tokio::fs::read_dir(dir).await else {
+        return removed;
+    };
+    while let Ok(Some(entry)) = entries.next_entry().await {
+        if !matches(&entry.path()) {
+            continue;
+        }
+        let Ok(meta) = entry.metadata().await else {
+            continue;
+        };
+        let stale = meta
+            .modified()
+            .ok()
+            .and_then(|modified| modified.elapsed().ok())
+            .is_some_and(|age| age >= max_age);
+        if !stale {
+            continue;
+        }
+        let outcome = if meta.is_dir() {
+            tokio::fs::remove_dir_all(entry.path()).await
+        } else {
+            tokio::fs::remove_file(entry.path()).await
+        };
+        match outcome {
+            Ok(()) => removed += 1,
+            Err(e) => warn!("Could not remove stale {}: {}", entry.path().display(), e),
+        }
+    }
+    removed
+}
 
 /// Writes `contents` to `path` atomically: readers see either the previous file or the
 /// complete new one, never a half-written mix.
@@ -43,12 +91,44 @@ pub fn write_atomic_sync(path: &Path, contents: &[u8]) -> Result<()> {
     Ok(())
 }
 
-/// Helper function to read a specific zip entry by index and encode it as Base64
-async fn read_zip_entry_as_base64(
-    zip: &mut ZipFileReader<tokio::io::BufReader<tokio::fs::File>>,
+pub async fn scan_object_store(root: &Path) -> HashMap<String, u64> {
+    let root = root.to_path_buf();
+    tokio::task::spawn_blocking(move || scan_object_store_sync(root))
+        .await
+        .unwrap_or_default()
+}
+
+fn scan_object_store_sync(root: PathBuf) -> HashMap<String, u64> {
+    let mut files = HashMap::new();
+    let mut pending = vec![root];
+    while let Some(dir) = pending.pop() {
+        let reader = match std::fs::read_dir(&dir) {
+            Ok(reader) => reader,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(e) => {
+                warn!("Could not list {}: {}", dir.display(), e);
+                continue;
+            }
+        };
+        for entry in reader.flatten() {
+            let Ok(metadata) = entry.metadata() else {
+                continue;
+            };
+            if metadata.is_dir() {
+                pending.push(entry.path());
+            } else {
+                files.insert(entry.file_name().to_string_lossy().into_owned(), metadata.len());
+            }
+        }
+    }
+    files
+}
+
+pub(crate) async fn read_zip_entry_bytes<R: AsyncBufRead + AsyncSeek + Unpin>(
+    zip: &mut ZipFileReader<R>,
     entry_index: usize,
     entry_filename_for_error: &str,
-) -> Result<String> {
+) -> Result<Vec<u8>> {
     let mut entry_reader = zip.reader_with_entry(entry_index).await.map_err(|e| {
         AppError::ArchiveReadError(format!(
             "Failed to create reader for entry {}: {}",
@@ -63,13 +143,41 @@ async fn read_zip_entry_as_base64(
             entry_filename_for_error, e
         ))
     })?;
+    Ok(buffer)
+}
 
-    let base64_string = STANDARD.encode(&buffer);
-    Ok(base64_string)
+async fn read_zip_entry_as_base64(
+    zip: &mut ZipFileReader<tokio::io::BufReader<tokio::fs::File>>,
+    entry_index: usize,
+    entry_filename_for_error: &str,
+) -> Result<String> {
+    let buffer = read_zip_entry_bytes(zip, entry_index, entry_filename_for_error).await?;
+    Ok(STANDARD.encode(&buffer))
+}
+
+async fn find_declared_icon_index(
+    zip: &mut ZipFileReader<tokio::io::BufReader<tokio::fs::File>>,
+    filenames: &[Option<String>],
+) -> Option<usize> {
+    let index_of = |name: &str| filenames.iter().position(|f| f.as_deref() == Some(name));
+    for metadata_file in crate::utils::mod_icon::MOD_METADATA_FILES {
+        let Some(metadata_index) = index_of(metadata_file) else {
+            continue;
+        };
+        let Ok(bytes) = read_zip_entry_bytes(zip, metadata_index, metadata_file).await else {
+            continue;
+        };
+        let content = String::from_utf8_lossy(&bytes);
+        if let Some(icon_index) = crate::utils::mod_icon::declared_icon_path(metadata_file, &content)
+            .and_then(|icon_path| index_of(&icon_path))
+        {
+            return Some(icon_index);
+        }
+    }
+    None
 }
 
 /// Finds the first `.png` file within a zip or jar archive and returns its content as a Base64 encoded string.
-/// Prioritizes pack.png, then icon.png in root, then other root PNGs, then any subdirectory PNG.
 ///
 /// # Arguments
 ///
@@ -102,6 +210,16 @@ pub async fn find_first_png_in_archive_as_base64(archive_path: &Path) -> Result<
     })?;
 
     let entries = zip.file().entries().to_vec(); // Clone to allow mutable borrow of zip later
+
+    let filenames: Vec<Option<String>> = entries
+        .iter()
+        .map(|entry| entry.filename().as_str().ok().map(str::to_string))
+        .collect();
+    if let Some(icon_index) = find_declared_icon_index(&mut zip, &filenames).await {
+        let icon_name = filenames[icon_index].clone().unwrap_or_default();
+        debug!("Using declared mod icon: {}", icon_name);
+        return read_zip_entry_as_base64(&mut zip, icon_index, &icon_name).await;
+    }
 
     let mut root_pack_png_idx: Option<usize> = None;
     let mut root_icon_png_idx: Option<usize> = None;
@@ -179,34 +297,6 @@ pub async fn find_first_png_in_archive_as_base64(archive_path: &Path) -> Result<
     Err(AppError::PngNotFoundInArchive(archive_path.to_path_buf()))
 }
 
-pub async fn get_jar_icon_test() {
-    // Verwende einen Raw-String für den Windows-Pfad
-    let path_str = r"C:\Users\sheesh\AppData\Roaming\norisk\NoRiskClientV3\meta\mod_cache\§fAbsolute §7[§f16x§7]§8.zip";
-    let archive_path = Path::new(path_str);
-
-    match find_first_png_in_archive_as_base64(archive_path).await {
-        Ok(base64_icon) => {
-            log::debug!(
-                "Erstes PNG als Base64 gefunden (erste 50 Zeichen): {}...",
-                &base64_icon[..50.min(base64_icon.len())]
-            );
-            // Hier kannst du den base64_icon String verwenden
-        }
-        Err(AppError::PngNotFoundInArchive(path)) => {
-            log::debug!("Fehler: Kein PNG im Archiv gefunden: {:?}", path);
-        }
-        Err(AppError::FileNotFound(path)) => {
-            log::debug!("Fehler: Archivdatei nicht gefunden: {:?}", path);
-        }
-        Err(AppError::ArchiveReadError(msg)) => {
-            log::debug!("Fehler beim Lesen des Archivs: {}", msg);
-        }
-        Err(e) => {
-            log::debug!("Ein unerwarteter Fehler ist aufgetreten: {}", e);
-        }
-    }
-}
-
 
 /// Reads the content of a file into a string, replacing invalid UTF-8 sequences.
 ///
@@ -243,7 +333,7 @@ pub async fn read_file_content_lossy(file_path: &Path) -> Result<String> {
         }
         Err(e) => {
             log::error!("Failed to read file content {}: {}", file_path.display(), e);
-            Err(AppError::Io(e))
+            Err(AppError::file_access(file_path)(e))
         }
     }
 }

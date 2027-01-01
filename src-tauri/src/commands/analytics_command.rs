@@ -36,8 +36,7 @@ fn analytics_url(is_experimental: bool) -> String {
             return url;
         }
     }
-    let host = if is_experimental { "api-staging.norisk.gg" } else { "api.norisk.gg" };
-    format!("https://{host}/api/v1/analytics/track")
+    format!("{}/track", crate::utils::api_base::api_url(is_experimental, "analytics"))
 }
 
 static FRONTEND_IDENTITY: Mutex<Option<(String, String)>> = Mutex::new(None);
@@ -104,7 +103,7 @@ async fn send_event(event: AnalyticsEvent) -> Result<bool, String> {
                 debug!("[Analytics] Disabled - skipping {}", event.event_type);
                 return Ok(false);
             }
-            config.is_experimental
+            state.config_manager.is_experimental_mode().await
         }
         Err(e) => {
             debug!("[Analytics] State unavailable - skipping {}: {}", event.event_type, e);
@@ -155,7 +154,10 @@ pub fn get_system_os_info() -> SystemOsInfo {
         "linux" => "linux".to_string(),
         other => other.to_string(),
     };
+    #[cfg(desktop)]
     let os_version = sysinfo::System::os_version().unwrap_or_else(|| "unknown".to_string());
+    #[cfg(mobile)]
+    let os_version = "unknown".to_string();
     let arch = std::env::consts::ARCH.to_string();
     SystemOsInfo { os, os_version, arch }
 }

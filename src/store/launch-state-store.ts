@@ -14,25 +14,19 @@ interface ProfileLaunchState {
   error: string | null;
   logHistory: string[];
   isButtonLaunching: boolean;
+  launchStartedAt: number;
   buttonStatusMessage: string | null;
+  retryLaunch: (() => void) | null;
 }
 
 interface LaunchStateStore {
   profiles: Record<string, ProfileLaunchState>;
   initializeProfile: (profileId: string) => void;
-  setLaunchState: (
-    profileId: string,
-    state: LaunchState,
-    step?: string,
-    progress?: number,
-  ) => void;
   setLaunchError: (profileId: string, error: string) => void;
   addLogEntry: (profileId: string, log: string) => void;
   getProfileState: (profileId: string) => ProfileLaunchState;
-  resetLaunchState: (profileId: string) => void;
-  setButtonLaunchingState: (profileId: string, isLaunching: boolean) => void;
   setButtonStatusMessage: (profileId: string, message: string | null) => void;
-  initiateButtonLaunch: (profileId: string) => void;
+  initiateButtonLaunch: (profileId: string, retryLaunch: () => void) => void;
   finalizeButtonLaunch: (profileId: string, errorMsg?: string | null) => void;
 }
 
@@ -43,7 +37,9 @@ export const DEFAULT_PROFILE_STATE: ProfileLaunchState = {
   error: null,
   logHistory: [],
   isButtonLaunching: false,
+  launchStartedAt: 0,
   buttonStatusMessage: null,
+  retryLaunch: null,
 };
 
 export const useLaunchStateStore = create<LaunchStateStore>((set, get) => ({
@@ -61,37 +57,6 @@ export const useLaunchStateStore = create<LaunchStateStore>((set, get) => ({
         };
       }
       return state;
-    });
-  },
-
-  setLaunchState: (
-    profileId: string,
-    state: LaunchState,
-    step?: string,
-    progress?: number,
-  ) => {
-    set((store) => {
-      const currentProfile = store.profiles[profileId] || {
-        ...DEFAULT_PROFILE_STATE,
-      };
-
-      const updatedProfile = {
-        ...currentProfile,
-        launchState: state,
-        currentStep: step !== undefined ? step : currentProfile.currentStep,
-        launchProgress:
-          progress !== undefined ? progress : currentProfile.launchProgress,
-        // Reset error when changing state
-        error: state !== LaunchState.ERROR ? null : currentProfile.error,
-      };
-
-      return {
-        ...store,
-        profiles: {
-          ...store.profiles,
-          [profileId]: updatedProfile,
-        },
-      };
     });
   },
 
@@ -142,48 +107,6 @@ export const useLaunchStateStore = create<LaunchStateStore>((set, get) => ({
     return state || { ...DEFAULT_PROFILE_STATE };
   },
 
-  resetLaunchState: (profileId: string) => {
-    set((state) => {
-      if (state.profiles[profileId]) {
-        return {
-          ...state,
-          profiles: {
-            ...state.profiles,
-            [profileId]: {
-              ...state.profiles[profileId],
-              launchState: LaunchState.IDLE,
-              currentStep: "",
-              launchProgress: 0,
-              error: null,
-              isButtonLaunching: false,
-              buttonStatusMessage: null,
-            },
-          },
-        };
-      }
-      return state;
-    });
-  },
-
-  setButtonLaunchingState: (profileId: string, isLaunching: boolean) => {
-    set((state) => {
-      if (!state.profiles[profileId]) {
-        state.initializeProfile(profileId);
-      }
-      const currentProfile = state.profiles[profileId] || { ...DEFAULT_PROFILE_STATE };
-      return {
-        ...state,
-        profiles: {
-          ...state.profiles,
-          [profileId]: {
-            ...currentProfile,
-            isButtonLaunching: isLaunching,
-          },
-        },
-      };
-    });
-  },
-
   setButtonStatusMessage: (profileId: string, message: string | null) => {
     set((state) => {
       if (!state.profiles[profileId]) {
@@ -203,7 +126,7 @@ export const useLaunchStateStore = create<LaunchStateStore>((set, get) => ({
     });
   },
 
-  initiateButtonLaunch: (profileId: string) => {
+  initiateButtonLaunch: (profileId: string, retryLaunch: () => void) => {
     set((state) => {
       if (!state.profiles[profileId]) {
         state.initializeProfile(profileId);
@@ -216,9 +139,11 @@ export const useLaunchStateStore = create<LaunchStateStore>((set, get) => ({
           [profileId]: {
             ...currentProfile,
             isButtonLaunching: true,
+            launchStartedAt: Date.now(),
             buttonStatusMessage: "Starting profile...",
             error: null,
             launchState: LaunchState.LAUNCHING,
+            retryLaunch,
           },
         },
       };

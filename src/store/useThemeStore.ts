@@ -1,6 +1,5 @@
 import { create } from "zustand";
 import { persist } from "zustand/middleware";
-import { setProfileGroupingPreference } from "../services/launcher-config-service";
 import { ModPlatform } from "../types/unified";
 import type { SupportedLanguage } from "../i18n";
 
@@ -145,7 +144,7 @@ export const ACCENT_COLORS: Record<string, AccentColor> = {
   },
 };
 
-const calculateColorVariants = (baseColor: string): Partial<AccentColor> => {
+export const calculateColorVariants = (baseColor: string): Partial<AccentColor> => {
   const hexToRgb = (hex: string) => {
     const result = /^#?([a-f\d]{2})([a-f\d]{2})([a-f\d]{2})$/i.exec(hex);
     return result
@@ -205,8 +204,7 @@ export const MIN_BORDER_RADIUS = 0;
 export const MAX_BORDER_RADIUS = 32;
 export type UIStylePreset = "default" | "fullrisk";
 
-let borderRadiusAnalyticsDebounceId: ReturnType<typeof setTimeout> | null =
-  null;
+let borderRadiusAnalyticsDebounceId: ReturnType<typeof setTimeout> | null = null;
 
 interface ThemeState {
   uiStylePreset: UIStylePreset;
@@ -218,25 +216,11 @@ interface ThemeState {
   applyAccentColorToDOM: () => void;
   customColorHistory: string[];
   addToCustomColorHistory: (hexColor: string) => void;
-  clearCustomColorHistory: () => void;
   isBackgroundAnimationEnabled: boolean;
   showNavLabels: boolean;
   toggleNavLabels: () => void;
-  isDetailViewSidebarOnLeft: boolean;
-  toggleDetailViewSidebarPosition: () => void;
-  profileGroupingCriterion: string;
-  setProfileGroupingCriterion: (criterion: string) => Promise<void>;
   staticBackground: boolean;
-  customLauncherBackground: string | null;
-  customLauncherBackgroundType: "url" | "absolutePath" | null;
-  hasCompletedFirstInstallSetupWizard: boolean;
   toggleStaticBackground: () => void;
-  setCustomLauncherBackground: (
-    value: string | null,
-    type?: "url" | "absolutePath" | null,
-  ) => void;
-  completeFirstInstallSetupWizard: () => void;
-  resetFirstInstallSetupWizard: () => void;
   toggleBackgroundAnimation: () => void;
   hasAcceptedTermsOfService: boolean;
   acceptTermsOfService: () => void;
@@ -245,9 +229,6 @@ interface ThemeState {
   borderRadius: number;
   setBorderRadius: (radius: number) => void;
   applyBorderRadiusToDOM: () => void;
-  collapsedProfileGroups: string[];
-  setCollapsedProfileGroups: (groups: string[]) => void;
-  toggleCollapsedProfileGroup: (groupKey: string) => void;
   // ProfilesTabV2 persistent filters
   profilesTabActiveGroup: string;
   profilesTabSortBy: string;
@@ -265,14 +246,6 @@ interface ThemeState {
   modSource: ModPlatform;
   setModSource: (source: ModPlatform) => void;
   // News section width
-  newsSectionWidth: number;
-  setNewsSectionWidth: (width: number) => void;
-  // News section height
-  newsSectionHeight: number;
-  setNewsSectionHeight: (height: number) => void;
-  // News section collapsed state
-  newsSectionCollapsed: boolean;
-  setNewsSectionCollapsed: (collapsed: boolean) => void;
   // Featured HugoSMP card on Play tab
   featureMode: boolean;
   setFeatureMode: (enabled: boolean) => void;
@@ -283,17 +256,17 @@ interface ThemeState {
   analyticsConsent: {
     hasSeenBanner: boolean;
     hasMadeDecision: boolean;
-    decision: "accepted" | "declined" | null;
+    decision: 'accepted' | 'declined' | null;
     lastShown: string | null;
     reminderCount: number;
     launchCount: number;
   };
-  setAnalyticsConsent: (
-    consent: Partial<ThemeState["analyticsConsent"]>,
-  ) => void;
+  setAnalyticsConsent: (consent: Partial<ThemeState['analyticsConsent']>) => void;
   incrementLaunchCount: () => void;
   shouldShowAnalyticsBanner: () => boolean;
 }
+
+const THEME_STORAGE_KEY = "norisk-theme-storage";
 
 export const useThemeStore = create<ThemeState>()(
   persist(
@@ -302,17 +275,11 @@ export const useThemeStore = create<ThemeState>()(
       accentColor: ACCENT_COLORS.blue,
       isBackgroundAnimationEnabled: false,
       showNavLabels: true,
-      isDetailViewSidebarOnLeft: true,
-      profileGroupingCriterion: "group",
       staticBackground: true,
-      customLauncherBackground: null,
-      customLauncherBackgroundType: null,
-      hasCompletedFirstInstallSetupWizard: false,
       hasAcceptedTermsOfService: false,
       hasAcceptedCapeGuidelines: false,
       customColorHistory: [],
       borderRadius: DEFAULT_BORDER_RADIUS,
-      collapsedProfileGroups: [],
       // ProfilesTabV2 persistent filters - defaults
       profilesTabActiveGroup: "all",
       profilesTabSortBy: "last_played",
@@ -323,11 +290,6 @@ export const useThemeStore = create<ThemeState>()(
       // Mod source selection - defaults
       modSource: ModPlatform.Modrinth,
       // News section width - defaults
-      newsSectionWidth: 375,
-      // News section height - defaults
-      newsSectionHeight: 520,
-      // News section collapsed state - defaults
-      newsSectionCollapsed: false,
       // Featured HugoSMP card - defaults
       featureMode: false,
       // Language - defaults
@@ -346,23 +308,13 @@ export const useThemeStore = create<ThemeState>()(
         set({ accentColor: color });
         get().applyAccentColorToDOM();
 
-        const { trackEvent } = await import("../services/analytics-service");
-        const name = color.name?.trim() || "Custom";
-        trackEvent("color_changed", { color: name, color_name: name }).catch(
-          console.error,
-        );
-      },
-
-      setUIStylePreset: (preset: UIStylePreset) => {
-        set({ uiStylePreset: preset });
-        get().applyUIStylePresetToDOM();
+        const { trackEvent } = await import('../services/analytics-service');
+        const name = color.name?.trim() || 'Custom';
+        trackEvent('color_changed', { color: name, color_name: name }).catch(console.error);
       },
 
       setBorderRadius: (radius: number) => {
-        const clampedRadius = Math.max(
-          MIN_BORDER_RADIUS,
-          Math.min(MAX_BORDER_RADIUS, radius),
-        );
+        const clampedRadius = Math.max(MIN_BORDER_RADIUS, Math.min(MAX_BORDER_RADIUS, radius));
         set({ borderRadius: clampedRadius });
         get().applyBorderRadiusToDOM();
 
@@ -371,14 +323,9 @@ export const useThemeStore = create<ThemeState>()(
         }
         borderRadiusAnalyticsDebounceId = setTimeout(() => {
           borderRadiusAnalyticsDebounceId = null;
-          void import("../services/analytics-service").then(
-            ({ trackEvent }) => {
-              trackEvent("border_radius_changed", {
-                radius: clampedRadius,
-                radius_px: clampedRadius,
-              }).catch(console.error);
-            },
-          );
+          void import("../services/analytics-service").then(({ trackEvent }) => {
+            trackEvent('border_radius_changed', { radius: clampedRadius, radius_px: clampedRadius }).catch(console.error);
+          });
         }, 1000);
       },
 
@@ -397,24 +344,20 @@ export const useThemeStore = create<ThemeState>()(
       addToCustomColorHistory: (hexColor: string) => {
         set((state) => {
           const newHistory = [...state.customColorHistory];
-
+          
           const existingIndex = newHistory.indexOf(hexColor);
           if (existingIndex > -1) {
             newHistory.splice(existingIndex, 1);
           }
-
+          
           newHistory.unshift(hexColor);
-
+          
           if (newHistory.length > 10) {
             newHistory.pop();
           }
-
+          
           return { customColorHistory: newHistory };
         });
-      },
-
-      clearCustomColorHistory: () => {
-        set({ customColorHistory: [] });
       },
 
       toggleBackgroundAnimation: () => {
@@ -427,45 +370,19 @@ export const useThemeStore = create<ThemeState>()(
         set((state) => ({ showNavLabels: !state.showNavLabels }));
       },
 
-      toggleDetailViewSidebarPosition: () => {
-        set((state) => ({
-          isDetailViewSidebarOnLeft: !state.isDetailViewSidebarOnLeft,
-        }));
-      },
-
-      setProfileGroupingCriterion: async (criterion: string) => {
-        try {
-          await setProfileGroupingPreference(criterion);
-          set({ profileGroupingCriterion: criterion });
-        } catch (error) {
-          console.error("Failed to save grouping preference:", error);
-          set({ profileGroupingCriterion: criterion });
-          throw error;
-        }
-      },
-
       toggleStaticBackground: () => {
         set((state) => ({ staticBackground: !state.staticBackground }));
       },
-      setCustomLauncherBackground: (value, type = null) => {
-        set({
-          customLauncherBackground: value,
-          customLauncherBackgroundType: value ? type : null,
-        });
-      },
-      completeFirstInstallSetupWizard: () => {
-        set({ hasCompletedFirstInstallSetupWizard: true });
-      },
-      resetFirstInstallSetupWizard: () => {
-        set({ hasCompletedFirstInstallSetupWizard: false });
+      setUIStylePreset: (preset: UIStylePreset) => {
+        set({ uiStylePreset: preset });
+        get().applyUIStylePresetToDOM();
       },
       acceptTermsOfService: () => {
         set({ hasAcceptedTermsOfService: true });
       },
       acceptCapeGuidelines: () => {
         set({ hasAcceptedCapeGuidelines: true });
-      },
-      applyAccentColorToDOM: () => {
+      },      applyAccentColorToDOM: () => {
         const { accentColor } = get();
 
         const hexToRgb = (hex: string) => {
@@ -495,57 +412,26 @@ export const useThemeStore = create<ThemeState>()(
           "--accent-dark",
           accentColor.dark,
         );
-        document.documentElement.style.setProperty(
-          "--panel-border-strong",
-          accentColor.value,
-        );
 
         const rgbValue = hexToRgb(accentColor.value);
         if (rgbValue) {
           document.documentElement.style.setProperty("--accent-rgb", rgbValue);
-          document.documentElement.style.setProperty(
-            "--panel-border",
-            `rgba(${rgbValue}, 0.6)`,
-          );
         }
       },
-
+      applyUIStylePresetToDOM: () => {
+        document.documentElement.setAttribute("data-ui-style", get().uiStylePreset);
+      },
       applyBorderRadiusToDOM: () => {
         const { borderRadius } = get();
-
-        document.documentElement.style.setProperty(
-          "--border-radius",
-          `${borderRadius}px`,
-        );
-
-        document.documentElement.setAttribute(
-          "data-border-radius",
-          borderRadius.toString(),
-        );
+        
+        document.documentElement.style.setProperty("--border-radius", `${borderRadius}px`);
+        
+        document.documentElement.setAttribute("data-border-radius", borderRadius.toString());
         if (borderRadius === 0) {
           document.documentElement.classList.add("radius-flat");
         } else {
           document.documentElement.classList.remove("radius-flat");
         }
-      },
-
-      applyUIStylePresetToDOM: () => {
-        const { uiStylePreset } = get();
-        document.documentElement.setAttribute("data-ui-style", uiStylePreset);
-      },
-
-      setCollapsedProfileGroups: (groups: string[]) => {
-        set({ collapsedProfileGroups: [...groups] });
-      },
-
-      toggleCollapsedProfileGroup: (groupKey: string) => {
-        set((state) => {
-          const isCollapsed = state.collapsedProfileGroups.includes(groupKey);
-          const next = isCollapsed
-            ? state.collapsedProfileGroups.filter((g) => g !== groupKey)
-            : [...state.collapsedProfileGroups, groupKey];
-          return { collapsedProfileGroups: next };
-        });
       },
 
       // ProfilesTabV2 persistent filters setters
@@ -588,17 +474,6 @@ export const useThemeStore = create<ThemeState>()(
       },
 
       // News section width
-      setNewsSectionWidth: (width: number) => {
-        set({ newsSectionWidth: width });
-      },
-      // News section height
-      setNewsSectionHeight: (height: number) => {
-        set({ newsSectionHeight: height });
-      },
-      // News section collapsed state
-      setNewsSectionCollapsed: (collapsed: boolean) => {
-        set({ newsSectionCollapsed: collapsed });
-      },
 
       // Featured HugoSMP card
       setFeatureMode: (enabled: boolean) => {
@@ -610,16 +485,14 @@ export const useThemeStore = create<ThemeState>()(
         set({ language: lang });
         import("../i18n/i18n").then((mod) => mod.default.changeLanguage(lang));
         void import("../services/analytics-service").then(({ trackEvent }) => {
-          trackEvent("language_changed", { language: lang }).catch(
-            console.error,
-          );
+          trackEvent("language_changed", { language: lang }).catch(console.error);
         });
       },
 
       // Analytics consent functions
       setAnalyticsConsent: (consentUpdate) => {
         set((state) => ({
-          analyticsConsent: { ...state.analyticsConsent, ...consentUpdate },
+          analyticsConsent: { ...state.analyticsConsent, ...consentUpdate }
         }));
       },
 
@@ -627,8 +500,8 @@ export const useThemeStore = create<ThemeState>()(
         set((state) => ({
           analyticsConsent: {
             ...state.analyticsConsent,
-            launchCount: state.analyticsConsent.launchCount + 1,
-          },
+            launchCount: state.analyticsConsent.launchCount + 1
+          }
         }));
       },
 
@@ -641,33 +514,21 @@ export const useThemeStore = create<ThemeState>()(
         if (consent.reminderCount >= 3) return false;
         if (consent.lastShown) {
           const lastShown = new Date(consent.lastShown);
-          const daysSinceLastShown =
-            (Date.now() - lastShown.getTime()) / (1000 * 60 * 60 * 24);
+          const daysSinceLastShown = (Date.now() - lastShown.getTime()) / (1000 * 60 * 60 * 24);
           if (daysSinceLastShown < 30) return false;
         }
         return true;
       },
-    }),
-    {
-      name: "norisk-theme-storage",
+    }),    {
+      name: THEME_STORAGE_KEY,
       onRehydrateStorage: () => (state) => {
         if (state) {
-          // Migration: Replace old "none" grouping criterion with "group"
-          if (state.profileGroupingCriterion === "none") {
-            state.profileGroupingCriterion = "group";
-          }
-
+          state.applyUIStylePresetToDOM();
           state.applyAccentColorToDOM();
           state.applyBorderRadiusToDOM();
           // Apply language on rehydrate
           if (state.language) {
-            import("../i18n/i18n").then((mod) =>
-              mod.default.changeLanguage(state.language),
-            );
-          }
-          // Ensure collapsedProfileGroups exists after rehydrate
-          if (!Array.isArray(state.collapsedProfileGroups)) {
-            state.collapsedProfileGroups = [];
+            import("../i18n/i18n").then((mod) => mod.default.changeLanguage(state.language));
           }
 
           // Migration: version filter went from single string to multi-select array
@@ -675,9 +536,7 @@ export const useThemeStore = create<ThemeState>()(
             state.profilesTabVersionFilters = [];
           }
 
-          const legacyFeaturedLaunchMode = (
-            state as { featuredLaunchMode?: string }
-          ).featuredLaunchMode;
+          const legacyFeaturedLaunchMode = (state as { featuredLaunchMode?: string }).featuredLaunchMode;
           if (legacyFeaturedLaunchMode === "hugo") {
             state.featureMode = true;
           } else if (legacyFeaturedLaunchMode) {

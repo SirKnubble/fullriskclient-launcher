@@ -1,5 +1,3 @@
-"use client";
-
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import {
@@ -17,15 +15,16 @@ import type {
   GetPlayerCapesPayloadOptions,
   PaginationInfo,
 } from "../../types/noriskCapes";
-import { CapeList } from "./CapeList";
-import { NO_CAPE_ID, createNoCapePlaceholder } from "./noCape";
+import { CapeList, type CapeSelection } from "./CapeList";
+import { CapePanel } from "./CapePanel";
+import { useEquippedCosmetics } from "../../hooks/useEquippedCosmetics";
+import { getEquippedCosmetics } from "../../services/cosmetic-equip-service";
+import { RailPanel } from "../ads/AdRail";
+import { NO_CAPE_ID, NO_CAPE_SELECTION, createNoCapePlaceholder } from "./noCape";
 import type { CapeFiltersData } from "./CapeFilters";
 import { Icon } from "@iconify/react";
 import { open } from "@tauri-apps/plugin-dialog";
 import { convertFileSrc } from "@tauri-apps/api/core";
-import { Modal } from "../ui/Modal";
-import { Button } from "../ui/buttons/Button";
-import { IconButton } from "../ui/buttons/IconButton";
 import { useMinecraftAuthStore } from "../../store/minecraft-auth-store";
 import { SearchWithFilters } from "../ui/SearchWithFilters";
 import { useThemeStore } from "../../store/useThemeStore";
@@ -34,16 +33,16 @@ import { useVanillaCapeStore } from "../../store/useVanillaCapeStore";
 import type { VanillaCape } from "../../types/vanillaCapes";
 import { useGlobalModal } from "../../hooks/useGlobalModal";
 import { preloadIcons } from "../../lib/icon-utils";
-import { deleteCape, checkIsModerator } from "../../services/cape-service";
+import { deleteCape, checkIsModerator, getCapeImageUrl, preloadCapeImages } from "../../services/cape-service";
 import { toast } from "react-hot-toast";
 import { UploadCapeModal } from "./UploadCapeModal";
 import { ConfirmDeletionModal } from "./ConfirmDeletionModal";
 import { CapeGuidelinesModal } from "./CapeGuidelinesModal";
 import { isCapeInReview } from "../../utils/cape-error-translations";
 import { translateApiError } from "../../utils/nrc-error-translations";
-import { getLauncherConfig } from "../../services/launcher-config-service";
+import { isExperimentalMode } from "../../services/launcher-config-service";
 
-const PAGE_SIZE = 20;
+const PAGE_SIZE = 100;
 
 const pageOf = (page: number, response: CapesBrowseResponse): PaginationInfo => ({
   currentPage: page,
@@ -59,6 +58,7 @@ export function CapeBrowser(): JSX.Element {
   // Separate state for ALL capes and MY CAPES
   const [allCapes, setAllCapes] = useState<CosmeticCape[]>([]);
   const [myCapes, setMyCapes] = useState<CosmeticCape[]>([]);
+  const [loadMoreFailed, setLoadMoreFailed] = useState(false);
   const [allPagination, setAllPagination] = useState<PaginationInfo | null>(null);
   const [myPagination, setMyPagination] = useState<PaginationInfo | null>(null);
   // Separate loading states for ALL and MY CAPES
@@ -69,9 +69,8 @@ export function CapeBrowser(): JSX.Element {
   const [isEquippingCapeId, setIsEquippingCapeId] = useState<string | null>(
     null,
   );
-  const [isUploading, setIsUploading] = useState(false);
-  const [isUnequipping, setIsUnequipping] = useState(false);
   const [currentPage, setCurrentPage] = useState(0);
+  const [selectedCape, setSelectedCape] = useState<CapeSelection | null>(null);
   const [filters, setFilters] = useState<CapeFiltersData>({
     sortBy: "",
     timeFrame: "",
@@ -84,9 +83,7 @@ export function CapeBrowser(): JSX.Element {
   const [isModerator, setIsModerator] = useState(false);
 
   useEffect(() => {
-    getLauncherConfig().then(config => {
-      setIsExperimental(config.is_experimental || false);
-    }).catch(() => {});
+    isExperimentalMode().then(setIsExperimental).catch(() => {});
   }, []);
 
   // Helper functions to get correct setters based on current filter
@@ -96,7 +93,7 @@ export function CapeBrowser(): JSX.Element {
     showOwnedOnly ? setMyPagination : setAllPagination;
 
   const accentColor = useThemeStore((state) => state.accentColor);
-  const { favoriteCapeIds, isFavorite } = useCapeFavoritesStore();
+  const { favoriteCapeIds } = useCapeFavoritesStore();
   const { ownedCapes: vanillaCapes, isLoading: isLoadingVanilla, error: vanillaError, fetchOwnedCapes, equippedCape } = useVanillaCapeStore();
 
   // Computed loading states based on current filter or search
@@ -123,13 +120,27 @@ export function CapeBrowser(): JSX.Element {
   }, [filters.showOwnedOnly, filters.showVanillaOnly, isFetchingMoreMy, isFetchingMoreAll, searchQuery]);
 
   // Computed equipped cape ID based on current tab
+  const { activeAccount } = useMinecraftAuthStore();
+  const { customCapeHash } = useEquippedCosmetics(activeAccount?.id);
+  const [equippedNoriskOverride, setEquippedNoriskOverride] = useState<string | null | undefined>(undefined);
+
   const equippedCapeId = useMemo(() => {
+    const noriskCapeHash = equippedNoriskOverride !== undefined ? equippedNoriskOverride : customCapeHash;
     if (filters.showVanillaOnly) {
-      return equippedCape?.id || NO_CAPE_ID;
+      return noriskCapeHash ? null : equippedCape?.id || NO_CAPE_ID;
     }
-    // For NoRisk capes, we don't have equipped state yet
-    return null;
-  }, [filters.showVanillaOnly, equippedCape]);
+    return noriskCapeHash || NO_CAPE_ID;
+  }, [filters.showVanillaOnly, equippedCape, equippedNoriskOverride, customCapeHash]);
+
+  const panelSelection = useMemo<CapeSelection | null>(() => {
+    if (selectedCape) return selectedCape;
+    if (filters.showVanillaOnly || !equippedCapeId || equippedCapeId === NO_CAPE_ID) return null;
+    return { capeId: equippedCapeId, capeUrl: getCapeImageUrl(equippedCapeId, isExperimental), uses: null };
+  }, [selectedCape, filters.showVanillaOnly, equippedCapeId, isExperimental]);
+
+  useEffect(() => {
+    preloadCapeImages(allCapes.map((cape) => cape._id), isExperimental);
+  }, [allCapes, isExperimental]);
 
   const { showModal, hideModal } = useGlobalModal();
 
@@ -201,12 +212,6 @@ export function CapeBrowser(): JSX.Element {
     { value: "monthly", label: t('capes.monthly'), icon: "solar:calendar-date-linear" },
   ];
 
-  const [showPreviewModal, setShowPreviewModal] = useState(false);
-  const [previewImagePath, setPreviewImagePath] = useState<string | null>(null);
-  const [previewImageUrl, setPreviewImageUrl] = useState<string | null>(null);
-  const [showElytraPreview, setShowElytraPreview] = useState(false);
-  const [uploadError, setUploadError] = useState<string | null>(null);
-  const [uploadWarning, setUploadWarning] = useState<string | null>(null);
 
 
   // Helper function to format and translate error messages
@@ -223,10 +228,8 @@ export function CapeBrowser(): JSX.Element {
   };
 
 
-  const fileInputRef = useRef<HTMLInputElement>(null);
   const isLoadingRef = useRef(false);
   const nextCursorRef = useRef<string | null>(null);
-  const { activeAccount } = useMinecraftAuthStore();
 
   useEffect(() => {
     if (!activeAccount) return;
@@ -308,7 +311,7 @@ export function CapeBrowser(): JSX.Element {
   // Load VANILLA capes when account becomes available and vanilla tab is active
   useEffect(() => {
     if (activeAccount && filters.showVanillaOnly && vanillaCapes.length === 0 && !isLoadingVanilla && !vanillaError) {
-      fetchOwnedCapes();
+      fetchOwnedCapes(activeAccount.id);
     }
   }, [activeAccount, filters.showVanillaOnly, vanillaCapes.length, isLoadingVanilla, vanillaError, fetchOwnedCapes]);
 
@@ -335,6 +338,7 @@ export function CapeBrowser(): JSX.Element {
       }
 
       isLoadingRef.current = true;
+      setLoadMoreFailed(false);
 
       if (append) {
         if (currentFilters.showOwnedOnly) {
@@ -428,12 +432,12 @@ export function CapeBrowser(): JSX.Element {
           });
           setPagination(pageOf(pageToFetch, response));
         }
-      } catch (err: any) {
+      } catch (err) {
         console.error("Error fetching capes:", err);
-        const errorMessage =
-          err?.message || t('capes.failedToLoadCapes');
-        toast.error(errorMessage);
-        if (!append) {
+        toast.error(translateApiError(err, t('capes.failedToLoadCapes')));
+        if (append) {
+          setLoadMoreFailed(true);
+        } else {
           const setCapes = getCapesSetter(currentFilters.showOwnedOnly);
           const setPagination = getPaginationSetter(currentFilters.showOwnedOnly);
           setCapes([]);
@@ -639,6 +643,18 @@ export function CapeBrowser(): JSX.Element {
     }
   };
 
+  const unequipNoriskCape = async () => {
+    if (!activeAccount) return;
+    const { customCapeHash: wornCapeHash } = await getEquippedCosmetics(activeAccount.id);
+    if (wornCapeHash) await unequipCape();
+    setEquippedNoriskOverride(null);
+  };
+
+  const equipVanillaCape = async (capeId: string) => {
+    await useVanillaCapeStore.getState().equipCape(capeId);
+    await unequipNoriskCape();
+  };
+
   const handleEquipCape = async (capeHash: string) => {
     if (capeHash === NO_CAPE_ID) {
       await handleUnequipCape(filters.showVanillaOnly);
@@ -648,13 +664,14 @@ export function CapeBrowser(): JSX.Element {
     setIsEquippingCapeId(capeHash);
 
     const promise = filters.showVanillaOnly
-      ? useVanillaCapeStore.getState().equipCape(capeHash)
+      ? equipVanillaCape(capeHash)
       : equipCape(capeHash);
 
     toast.promise(promise, {
       loading: t('capes.equippingCape'),
       success: () => {
         setIsEquippingCapeId(null);
+        if (!filters.showVanillaOnly) setEquippedNoriskOverride(capeHash);
         return t('capes.capeEquippedSuccess');
       },
       error: (err: any) => {
@@ -666,22 +683,21 @@ export function CapeBrowser(): JSX.Element {
   };
 
   const handleUnequipCape = async (alsoUnequipVanillaCape = false) => {
-    setIsUnequipping(true);
     setIsEquippingCapeId(NO_CAPE_ID);
     try {
       await Promise.all([
-        unequipCape(),
+        unequipNoriskCape(),
         ...(alsoUnequipVanillaCape
           ? [useVanillaCapeStore.getState().equipCape(null)]
           : []),
       ]);
+      setSelectedCape(NO_CAPE_SELECTION);
       toast.success(t('capes.capeUnequippedSuccess'));
     } catch (err: any) {
       console.error("Error unequipping cape:", err);
       toast.error(t('capes.failedToUnequipCape', { error: translateApiError(err, t('common.unknownError')) }));
     } finally {
       setIsEquippingCapeId(null);
-      setIsUnequipping(false);
     }
   };
 
@@ -735,11 +751,8 @@ export function CapeBrowser(): JSX.Element {
       });
       if (!selectedFile) return;
       const filePath = selectedFile as string;
-      setPreviewImagePath(filePath);
       try {
         const imageUrl = convertFileSrc(filePath);
-        setPreviewImageUrl(imageUrl);
-        setShowPreviewModal(true);
 
         showModal('upload-cape-modal', (
           <UploadCapeModal
@@ -781,13 +794,6 @@ export function CapeBrowser(): JSX.Element {
 
   const handleCancelUpload = () => {
     hideModal('upload-cape-modal');
-    setPreviewImagePath(null);
-    setPreviewImageUrl(null);
-    setShowPreviewModal(false);
-    setShowElytraPreview(false);
-    setUploadError(null);
-    setUploadWarning(null);
-    setIsUploading(false);
   };
 
 
@@ -822,7 +828,18 @@ export function CapeBrowser(): JSX.Element {
 
   return (
     <div className="h-full flex flex-col overflow-hidden p-4 relative">
-      <div className={`flex-1 overflow-y-auto no-scrollbar${activeAccount ? "" : " flex flex-col"}`}>
+      {activeAccount && (
+        <RailPanel>
+          <CapePanel
+            selection={panelSelection}
+            equippedCapeId={equippedCapeId}
+            busy={isEquippingCapeId !== null}
+            canFavorite={!filters.showVanillaOnly}
+            onEquip={handleEquipCape}
+          />
+        </RailPanel>
+      )}
+      <div className={`flex-1 hover-scrollbar${activeAccount ? "" : " flex flex-col"}`}>
         {/* Group tabs and search. Hidden while signed out: every filter here
             needs an account, so the bar would only offer dead controls above an
             empty list. */}
@@ -842,7 +859,7 @@ export function CapeBrowser(): JSX.Element {
                       });
                     }
                   }}
-                  className={`px-3 py-1 rounded-lg font-smallcaps text-base transition-all duration-200 flex items-center gap-2 border-2 ${
+                  className={`h-[42px] px-3 rounded-lg font-smallcaps text-base transition-all duration-200 flex items-center gap-2 border-2 ${
                     !filters.showOwnedOnly && !filters.showFavoritesOnly && !filters.showVanillaOnly
                       ? 'text-white'
                       : 'text-white/70 bg-black/30 hover:bg-black/40 border-white/10 hover:border-white/20'
@@ -870,7 +887,7 @@ export function CapeBrowser(): JSX.Element {
                     }
                   }}
                   disabled={!activeAccount}
-                  className={`px-3 py-1 rounded-lg font-smallcaps text-base transition-all duration-200 flex items-center gap-2 border-2 ${
+                  className={`h-[42px] px-3 rounded-lg font-smallcaps text-base transition-all duration-200 flex items-center gap-2 border-2 ${
                     filters.showOwnedOnly && !filters.showFavoritesOnly && !filters.showVanillaOnly
                       ? 'text-white'
                       : 'text-white/70 bg-black/30 hover:bg-black/40 border-white/10 hover:border-white/20'
@@ -891,7 +908,7 @@ export function CapeBrowser(): JSX.Element {
                     setSearchQuery("");
                     setCurrentPage(0);
                   }}
-                  className={`px-3 py-1 rounded-lg font-smallcaps text-base transition-all duration-200 flex items-center gap-2 border-2 ${
+                  className={`h-[42px] px-3 rounded-lg font-smallcaps text-base transition-all duration-200 flex items-center gap-2 border-2 ${
                     filters.showFavoritesOnly && !filters.showVanillaOnly
                       ? 'text-white'
                       : 'text-white/70 bg-black/30 hover:bg-black/40 border-white/10 hover:border-white/20'
@@ -913,7 +930,7 @@ export function CapeBrowser(): JSX.Element {
                     setCurrentPage(0);
                   }}
                   disabled={!activeAccount}
-                  className={`px-3 py-1 rounded-lg font-smallcaps text-base transition-all duration-200 flex items-center gap-2 border-2 ${
+                  className={`h-[42px] px-3 rounded-lg font-smallcaps text-base transition-all duration-200 flex items-center gap-2 border-2 ${
                     filters.showVanillaOnly
                       ? 'text-white'
                       : 'text-white/70 bg-black/30 hover:bg-black/40 border-white/10 hover:border-white/20'
@@ -931,9 +948,10 @@ export function CapeBrowser(): JSX.Element {
             {/* Search & Filters */}
             <div className="mb-6 pb-4 border-b border-white/10">
               <div className="flex items-center gap-4">
-                <div className="flex-1">
+                <div className="flex-1 min-w-0">
                   {!filters.showVanillaOnly ? (
                     <SearchWithFilters
+                      compact
                       placeholder={t('capes.searchPlayerPlaceholder')}
                       searchValue={searchQuery}
                       onSearchChange={handleSearchChange}
@@ -947,6 +965,7 @@ export function CapeBrowser(): JSX.Element {
                     />
                   ) : (
                     <SearchWithFilters
+                      compact
                       placeholder={t('capes.searchVanillaCapePlaceholder')}
                       searchValue={searchQuery}
                       onSearchChange={handleSearchChange}
@@ -1017,7 +1036,9 @@ export function CapeBrowser(): JSX.Element {
             {/* Cape List */}
             <CapeList
               capes={capesForList}
+              onSelectCape={setSelectedCape}
               onEquipCape={handleEquipCape}
+              selectedCapeId={panelSelection?.capeId ?? null}
               isLoading={isLoading}
               isEquippingCapeId={isEquippingCapeId}
               equippedCapeId={equippedCapeId}
@@ -1027,6 +1048,7 @@ export function CapeBrowser(): JSX.Element {
               loadMoreItems={loadMoreCapes}
               hasMoreItems={hasMoreItems}
               isFetchingMore={isFetchingMore}
+              loadMoreFailed={loadMoreFailed}
               onTriggerUpload={activeAccount ? handleUploadClick : undefined}
               onDownloadTemplate={activeAccount ? () => setShowTemplateMenu(true) : undefined}
               groupFavoritesInHeader={filters.showFavoritesOnly}

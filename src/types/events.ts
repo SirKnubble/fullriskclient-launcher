@@ -7,7 +7,6 @@ export enum EventType {
   DownloadingAssets = "downloading_assets",
   ReusingMinecraftAssets = "reusing_minecraft_assets",
   CopyingInitialData = "copying_initial_data",
-  CopyingNoRiskClientAssets = "copying_norisk_client_assets",
   DownloadingNoRiskClientAssets = "downloading_norisk_client_assets",
   DownloadingClient = "downloading_client",
   InstallingFabric = "installing_fabric",
@@ -46,6 +45,13 @@ export enum EventType {
   ExportingProfile = "exporting_profile",
   ProcessMetricsUpdate = "process_metrics_update",
   TaskProgress = "task_progress",
+}
+
+export interface ExportStep {
+  phase: "collecting" | "uploading" | "checking";
+  done: number;
+  total: number;
+  file: string | null;
 }
 
 export interface EventPayload {

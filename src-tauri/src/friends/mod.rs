@@ -1,4 +1,3 @@
 pub mod api;
-pub mod chat_api;
+pub mod chat;
 pub mod models;
-pub mod websocket;

@@ -1,10 +1,13 @@
 mod curseforge;
 mod curseforge_export;
+mod fabric_manifest;
 mod launcher_import;
 mod lenient;
 mod mod_dependencies;
 mod mod_lookup;
 mod modrinth;
+mod mrpack;
 mod norisk_packs;
 mod pack_preview;
 mod provenance;
+mod unified_mod;

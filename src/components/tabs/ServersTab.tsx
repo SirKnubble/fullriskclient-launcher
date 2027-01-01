@@ -1572,7 +1572,6 @@ function CustomServerCard({
         items={contextMenuItems}
         onClose={() => setMenuOpen(false)}
         triggerButtonRef={menuButtonRef}
-        positionMode="fixed"
       />
     </article>
   );

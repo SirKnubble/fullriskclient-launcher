@@ -1,30 +1,3 @@
-export interface AfkPointsBalance {
-  afkPoints: number;
-  streakDays: number;
-  streakFreezes?: number;
-  adsRemainingToday?: number | null;
-  dailyClaimable?: boolean;
-}
-
-export interface DailyClaimState {
-  claimable: boolean;
-  alreadyClaimed?: boolean;
-  adWatchedToday?: boolean;
-  streakDays: number;
-  bonus: number;
-  milestoneBonus: number;
-  streakFreezes: number;
-}
-
-export interface DailyClaimResult {
-  granted: boolean;
-  streakDays: number;
-  bonus: number;
-  milestoneBonus: number;
-  balance: number;
-  frozenDays: number;
-}
-
 export interface AfkShopGrant {
   type: string;
   [key: string]: unknown;

@@ -1,6 +1,4 @@
-"use client";
-
-import React, { useEffect, useState } from "react";
+import { useEffect, useState } from "react";
 import { Icon } from "@iconify/react";
 import { toast } from "react-hot-toast";
 import { useTranslation } from "react-i18next";
@@ -19,10 +17,14 @@ import { ModrinthQuickInstallProfilesModal } from "../modrinth/v2/ModrinthQuickI
 import UnifiedService from "../../services/unified-service";
 import { ModrinthService } from "../../services/modrinth-service";
 import { CurseForgeService } from "../../services/curseforge-service";
+import { parseErrorMessage } from "../../utils/error-utils";
 import { installContentToProfile, installContentToTarget } from "../../services/content-service";
 import { ContentType, type ContentInstallTarget, type InstallContentPayload } from "../../types/content";
 import { EventType, type EventPayload } from "../../types/events";
 import { useNavigate } from "react-router-dom";
+import { findBestVersionForProfile } from "../../utils/content-status";
+import { findVersionsForProfile } from "../../utils/mod-install";
+import { formatCompactNumber } from "../../utils/format-number";
 
 interface ModDetailHeaderProps {
   project: UnifiedProjectDetails;
@@ -31,16 +33,6 @@ interface ModDetailHeaderProps {
   onToggleVersions: () => void;
   targetProfile?: Profile;
   installTarget?: ContentInstallTarget;
-}
-
-function formatNumber(num: number): string {
-  if (num >= 1000000) {
-    return `${(num / 1000000).toFixed(1)}M`;
-  }
-  if (num >= 1000) {
-    return `${(num / 1000).toFixed(1)}K`;
-  }
-  return num.toLocaleString();
 }
 
 function getProjectTypeIcon(type: string): string {
@@ -72,31 +64,6 @@ function mapProjectTypeToContentType(projectType: string): ContentType | null {
   }
 }
 
-// Helper to find best version for a profile
-function findBestVersionForProfile(profile: Profile, versions: UnifiedVersion[]): UnifiedVersion | null {
-  if (!profile || !versions || versions.length === 0) return null;
-
-  // First try: find a version matching both game version and loader
-  if (profile.game_version && profile.loader) {
-    const exactMatch = versions.find(v =>
-      v.game_versions.includes(profile.game_version!) &&
-      v.loaders.map(l => l.toLowerCase()).includes(profile.loader!.toLowerCase())
-    );
-    if (exactMatch) return exactMatch;
-  }
-
-  // Second try: match just game version
-  if (profile.game_version) {
-    const gameVersionMatch = versions.find(v =>
-      v.game_versions.includes(profile.game_version!)
-    );
-    if (gameVersionMatch) return gameVersionMatch;
-  }
-
-  // Last resort: just return the latest version
-  return versions[0];
-}
-
 export function ModDetailHeader({ project, accentColor, showVersions, onToggleVersions, targetProfile, installTarget }: ModDetailHeaderProps) {
   const { t } = useTranslation();
   const navigate = useNavigate();
@@ -105,8 +72,7 @@ export function ModDetailHeader({ project, accentColor, showVersions, onToggleVe
   const hideModal = useGlobalModalStore(state => state.closeModal);
   const [isInstalling, setIsInstalling] = useState(false);
   const [installingProfiles, setInstallingProfiles] = useState<Record<string, boolean>>({});
-  const [installStatus, setInstallStatus] = useState<Record<string, boolean>>({});
-  const [installModalVersions, setInstallModalVersions] = useState<UnifiedVersion[] | null>(null);
+  const [installModalOpen, setInstallModalOpen] = useState(false);
 
   // Check if this is a modpack
   const isModpack = project.project_type.toLowerCase() === 'modpack';
@@ -288,13 +254,30 @@ export function ModDetailHeader({ project, accentColor, showVersions, onToggleVe
       };
 
       await installContentToTarget(payload, installTarget);
-      toast.success(t('mod_detail.installed_to_profile', { title: project.title, version: bestVersion.version_number, profile: installTarget?.type === 'syncPack' ? installTarget.packName : profile.name }));
-      setInstallStatus(prev => ({ ...prev, [profile.id]: true }));
     } catch (error) {
       console.error("Installation failed:", error);
-      toast.error(t('mod_detail.install_failed', { error }));
+      toast.error(t('mod_detail.install_failed', { error: parseErrorMessage(error) }));
     } finally {
       setInstallingProfiles(prev => ({ ...prev, [profile.id]: false }));
+    }
+  };
+
+  const findInstallableVersion = async (profile: Profile): Promise<UnifiedVersion | null> => {
+    try {
+      const versions = await findVersionsForProfile(projectAsSearchResult, profile);
+      if (versions.length === 0) {
+        toast.error(t('mod_detail.no_versions_available'));
+        return null;
+      }
+      const bestVersion = findBestVersionForProfile(profile, versions);
+      if (!bestVersion) {
+        toast.error(t('mod_detail.no_compatible_version', { profile: profile.name }));
+      }
+      return bestVersion;
+    } catch (error) {
+      console.error("Failed to fetch versions:", error);
+      toast.error(t('mod_detail.load_versions_failed'));
+      return null;
     }
   };
 
@@ -304,54 +287,29 @@ export function ModDetailHeader({ project, accentColor, showVersions, onToggleVe
       return;
     }
 
-    setIsInstalling(true);
-
-    try {
-      const response = await UnifiedService.getModVersions({
-        source: project.source,
-        project_id: project.id,
-      });
-
-      if (response.versions.length === 0) {
-        toast.error(t('mod_detail.no_versions_available'));
-        return;
-      }
-
-      if (targetProfile) {
-        const bestVersion = findBestVersionForProfile(targetProfile, response.versions);
-        if (!bestVersion) {
-          toast.error(t('mod_detail.no_compatible_version', { profile: targetProfile.name }));
-          return;
-        }
-        await installVersionToProfile(targetProfile, bestVersion);
-        return;
-      }
-
-      setInstallModalVersions(response.versions);
-    } catch (error) {
-      console.error("Failed to fetch versions:", error);
-      toast.error(t('mod_detail.load_versions_failed'));
-    } finally {
-      setIsInstalling(false);
+    if (!targetProfile) {
+      setInstallModalOpen(true);
+      return;
     }
+
+    setIsInstalling(true);
+    const bestVersion = await findInstallableVersion(targetProfile);
+    if (bestVersion) await installVersionToProfile(targetProfile, bestVersion);
+    setIsInstalling(false);
   };
 
   useEffect(() => {
-    if (!installModalVersions) return;
+    if (!installModalOpen) return;
 
-    const versions = installModalVersions;
     const modalId = `install-${project.id}`;
 
     const handleProfileSelect = async (_: any, profile: Profile) => {
-      const bestVersion = findBestVersionForProfile(profile, versions);
-      if (!bestVersion) {
-        toast.error(t('mod_detail.no_compatible_version', { profile: profile.name }));
-        return;
-      }
-
       setInstallingProfiles(prev => ({ ...prev, [profile.id]: true }));
 
       try {
+        const bestVersion = await findInstallableVersion(profile);
+        if (!bestVersion) return;
+
         const primaryFile = bestVersion.files.find(f => f.primary) || bestVersion.files[0];
         if (!primaryFile) {
           toast.error(t('mod_detail.no_download_file'));
@@ -381,11 +339,9 @@ export function ModDetailHeader({ project, accentColor, showVersions, onToggleVe
         };
 
         await installContentToProfile(payload);
-        toast.success(t('mod_detail.installed_to_profile', { title: project.title, version: bestVersion.version_number, profile: profile.name }));
-        setInstallStatus(prev => ({ ...prev, [profile.id]: true }));
       } catch (error) {
         console.error("Installation failed:", error);
-        toast.error(t('mod_detail.install_failed', { error }));
+        toast.error(t('mod_detail.install_failed', { error: parseErrorMessage(error) }));
       } finally {
         setInstallingProfiles(prev => ({ ...prev, [profile.id]: false }));
       }
@@ -399,18 +355,16 @@ export function ModDetailHeader({ project, accentColor, showVersions, onToggleVe
         onProfileSelect={handleProfileSelect}
         onClose={() => {
           hideModal(modalId);
-          setInstallModalVersions(null);
+          setInstallModalOpen(false);
           setIsInstalling(false);
           setInstallingProfiles({});
-          setInstallStatus({});
         }}
-        installingProfiles={installingProfiles}
-        installStatus={installStatus}
+        installingProfiles={installingProfiles}
       />,
       1200
     );
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [installModalVersions, installingProfiles, installStatus, profiles, project.id]);
+  }, [installModalOpen, installingProfiles, profiles, project.id]);
 
   return (
     <div className="flex flex-col sm:flex-row gap-4 sm:gap-6 bg-black/20 rounded-lg p-4 border border-white/10">
@@ -448,7 +402,7 @@ export function ModDetailHeader({ project, accentColor, showVersions, onToggleVe
             </button>
             {project.author && (
               <p className="text-sm text-gray-400 font-minecraft mt-1">
-                by {project.author}
+                {t("modrinth.by_author", { author: project.author })}
               </p>
             )}
           </div>
@@ -458,18 +412,18 @@ export function ModDetailHeader({ project, accentColor, showVersions, onToggleVe
             <div className="flex items-center gap-4 text-sm text-white/70 font-minecraft">
               <div className="flex items-center gap-1">
                 <Icon icon="solar:download-minimalistic-bold" className="w-4 h-4" />
-                <span>{formatNumber(project.downloads)}</span>
+                <span>{formatCompactNumber(project.downloads)}</span>
               </div>
               <div className="flex items-center gap-1">
                 <Icon icon="solar:heart-bold" className="w-4 h-4" />
-                <span>{formatNumber(project.followers)}</span>
+                <span>{formatCompactNumber(project.followers)}</span>
               </div>
             </div>
 
             {/* Install Button + Versions Toggle */}
             <div className="flex items-center gap-1">
               <ActionButton
-                label={isInstalling ? "Installing..." : "Install"}
+                label={isInstalling ? t("modrinth.installing") : t("modrinth.install")}
                 icon={isInstalling ? "solar:refresh-bold" : "solar:download-minimalistic-bold"}
                 iconClassName={isInstalling ? "animate-spin-slow" : ""}
                 variant={isInstalling ? "secondary" : "primary"}
@@ -480,7 +434,7 @@ export function ModDetailHeader({ project, accentColor, showVersions, onToggleVe
               <ActionButton
                 icon={showVersions ? "solar:alt-arrow-up-bold" : "solar:alt-arrow-down-bold"}
                 variant="icon-only"
-                tooltip={showVersions ? "Hide Versions" : "Show Versions"}
+                tooltip={showVersions ? t("modrinth.hide_versions") : t("modrinth.show_versions")}
                 onClick={onToggleVersions}
                 size="sm"
               />
@@ -521,7 +475,7 @@ export function ModDetailHeader({ project, accentColor, showVersions, onToggleVe
           ))}
           {project.categories.length > 4 && (
             <span className="text-xs text-white/50 font-minecraft">
-              +{project.categories.length - 4} more
+              {t("mod_detail.more_count", { count: project.categories.length - 4 })}
             </span>
           )}
         </div>

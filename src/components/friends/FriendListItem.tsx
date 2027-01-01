@@ -30,9 +30,8 @@ export const FriendListItem = memo(function FriendListItem({ friend }: FriendLis
   const avatarUrl = usePlayerAvatar({ uuid: friend.uuid, size: 48 });
 
   const unreadCount = useMemo(() => {
-    const chat = chats.find(c => c.participants.some(p => p.userId === friend.uuid));
-    console.log("[FriendListItem]", friend.username, "uuid:", friend.uuid, "found chat:", chat?._id, "unread:", chat?.unreadMessages);
-    return chat?.unreadMessages ?? 0;
+    const chat = chats.find((c) => c.members.includes(friend.uuid));
+    return chat?.unread ?? 0;
   }, [chats, friend.uuid]);
 
   const handleOpenChat = () => {
@@ -52,7 +51,7 @@ export const FriendListItem = memo(function FriendListItem({ friend }: FriendLis
     if (isRemoving) return;
     setIsRemoving(true);
     try {
-      await removeFriend(friend.username, friend.uuid);
+      await removeFriend(friend.uuid);
     } catch (e) {
       console.error("Failed to remove friend:", e);
     } finally {

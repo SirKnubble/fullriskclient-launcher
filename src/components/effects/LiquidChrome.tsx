@@ -1,5 +1,3 @@
-"use client";
-
 import type React from "react";
 import { useEffect, useRef, useState } from "react";
 import { Mesh, Program, Renderer, Triangle } from "ogl";
@@ -135,15 +133,14 @@ export function LiquidChrome({
 
     function resize() {
       const rect = container.getBoundingClientRect();
-      const dpr = Math.min(window.devicePixelRatio || 1, 2);
       renderer.setSize(rect.width, rect.height);
       const resUniform = program.uniforms.uResolution.value as Float32Array;
       resUniform[0] = gl.canvas.width;
       resUniform[1] = gl.canvas.height;
       resUniform[2] = gl.canvas.width / gl.canvas.height;
+      if (!shouldAnimate) staticFrameRenderedRef.current = false;
     }
 
-    window.addEventListener("resize", resize);
     resize();
 
     function handleMouseMove(event: MouseEvent) {
@@ -246,6 +243,14 @@ export function LiquidChrome({
       }
     }
 
+    const onResize = () => {
+      resize();
+      if (shouldAnimate) return;
+      cancelAnimationFrame(animationIdRef.current);
+      animationIdRef.current = requestAnimationFrame(update);
+    };
+    window.addEventListener("resize", onResize);
+
     // Always start with one update call to handle both animated and static rendering
     animationIdRef.current = requestAnimationFrame(update);
 
@@ -259,7 +264,7 @@ export function LiquidChrome({
     return () => {
       observer.disconnect();
       cancelAnimationFrame(animationIdRef.current);
-      window.removeEventListener("resize", resize);
+      window.removeEventListener("resize", onResize);
 
       if (interactive) {
         container.removeEventListener("mousemove", handleMouseMove);

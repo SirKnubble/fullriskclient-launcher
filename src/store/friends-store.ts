@@ -1,6 +1,11 @@
 import { create } from 'zustand';
 import { invoke } from '@tauri-apps/api/core';
 import { translateApiError } from '../utils/nrc-error-translations';
+import { withPresence, type PresenceChange } from '../lib/friend-presence';
+import { sameUuid } from '../lib/uuid';
+import { isConnectionProblem, whenSlow } from '../lib/connection';
+import { useChatStore, type ComputedChat } from './chat-store';
+import { accountScope, forgetOnSwitch } from '../lib/account-scope';
 
 export type OnlineState = 'ONLINE' | 'OFFLINE' | 'AFK' | 'BUSY' | 'INVISIBLE';
 
@@ -8,8 +13,20 @@ export interface FriendsFriendUser {
   uuid: string;
   username: string;
   state: OnlineState;
+  gameState: OnlineState;
+  clients: string[];
   server: string | null;
   pingEnabled: boolean | null;
+  lastSeenAt?: number | null;
+  rank?: string | null;
+  noriskPlus?: boolean;
+  loginStreak?: LoginStreak | null;
+}
+
+export interface LoginStreak {
+  days: number;
+  maxDays: number;
+  lastDay?: string | null;
 }
 
 export interface FriendsUser {
@@ -29,6 +46,8 @@ export interface FriendRequestUser {
   username: string;
 }
 
+export type FriendsView = "chat" | "requests" | null;
+
 export interface FriendRequestWithUsers {
   id: string;
   sender: string;
@@ -38,52 +57,67 @@ export interface FriendRequestWithUsers {
   users: FriendRequestUser[];
 }
 
+type LoadedFriend = Omit<FriendsFriendUser, 'gameState'>;
+
+interface StoredFriends {
+  user: FriendsUser | null;
+  friends: LoadedFriend[];
+  chats: ComputedChat[];
+}
+
+const SLOW_MS = 5_000;
+const toFriend = (friend: LoadedFriend) => withPresence(friend, { gameState: friend.state });
+
+const involves = (request: FriendRequestWithUsers, uuid: string) => request.users.some((u) => u.uuid === uuid);
+const requestsOf = (requests: FriendRequestWithUsers[], uuid: string) => requests.filter((r) => involves(r, uuid));
+const withoutRequestsOf = (requests: FriendRequestWithUsers[], uuid: string) =>
+  requests.filter((r) => !involves(r, uuid));
+
 interface FriendsState {
   friends: FriendsFriendUser[];
   pendingRequests: FriendRequestWithUsers[];
   currentUser: FriendsUser | null;
+  currentUserError: string | null;
   isLoading: boolean;
+  hasLoadedFriends: boolean;
+  activeView: FriendsView;
   isSidebarOpen: boolean;
   isSettingsOpen: boolean;
-  wsConnected: boolean;
   notificationsEnabled: boolean;
+  liveConnected: boolean;
+  offline: boolean;
   error: string | null;
   activeChatFriend: FriendsFriendUser | null;
   lastFetchedAt: number | null;
 
-  openSidebar: () => void;
-  closeSidebar: () => void;
-  toggleSidebar: () => void;
-
+  showStored: () => Promise<void>;
   loadFriends: (force?: boolean) => Promise<void>;
   loadPendingRequests: () => Promise<void>;
   loadCurrentUser: () => Promise<void>;
 
   sendRequest: (name: string) => Promise<void>;
-  acceptRequest: (name: string) => Promise<void>;
-  denyRequest: (name: string) => Promise<void>;
-  removeFriend: (name: string, uuid: string) => Promise<void>;
+  acceptRequest: (uuid: string) => Promise<void>;
+  denyRequest: (uuid: string) => Promise<void>;
+  removeFriend: (uuid: string) => Promise<void>;
 
   setStatus: (state: OnlineState) => Promise<void>;
-  togglePing: (friendName: string) => Promise<boolean>;
+  togglePing: (uuid: string) => Promise<boolean>;
 
-  connectWebSocket: () => Promise<void>;
-  disconnectWebSocket: () => Promise<void>;
 
-  updateFriendStatus: (uuid: string, state: OnlineState) => void;
-  updateFriendServer: (uuid: string, server: string | null) => void;
-  updateFriendState: (uuid: string, state: OnlineState, server?: string) => void;
+  updatePresence: (uuid: string, change: PresenceChange) => void;
   addFriend: (friend: FriendsFriendUser) => void;
   removeFriendFromList: (uuid: string) => void;
   removeFriendByUuid: (uuid: string) => void;
-  setWsConnected: (connected: boolean) => void;
+  setLiveConnected: (connected: boolean) => void;
   addPendingRequest: (request: FriendRequestWithUsers) => void;
   removePendingRequest: (id: string) => void;
   openChat: (friend: FriendsFriendUser) => void;
+  openView: (view: Exclude<FriendsView, "chat">) => void;
+  closeSidebar: () => void;
   closeChat: () => void;
-  toggleNotifications: () => void;
-  openSettings: () => void;
   closeSettings: () => void;
+  openSettings: () => void;
+  toggleNotifications: () => void;
   updatePrivacySetting: (setting: string, value: boolean) => Promise<void>;
 }
 
@@ -91,18 +125,28 @@ export const useFriendsStore = create<FriendsState>((set, get) => ({
   friends: [],
   pendingRequests: [],
   currentUser: null,
+  currentUserError: null,
   isLoading: false,
+  hasLoadedFriends: false,
+  activeView: null,
   isSidebarOpen: false,
   isSettingsOpen: false,
-  wsConnected: false,
   notificationsEnabled: true,
+  liveConnected: false,
+  offline: false,
   error: null,
   activeChatFriend: null,
   lastFetchedAt: null,
 
-  openSidebar: () => set({ isSidebarOpen: true }),
-  closeSidebar: () => set({ isSidebarOpen: false }),
-  toggleSidebar: () => set((state) => ({ isSidebarOpen: !state.isSidebarOpen })),
+  showStored: async () => {
+    const isCurrent = accountScope.guard();
+    const stored = await invoke<StoredFriends | null>('get_stored_friends').catch(() => null);
+    if (!stored?.user || !isCurrent()) return;
+    const { currentUser, friends, hasLoadedFriends } = get();
+    if (hasLoadedFriends || friends.length > 0) return;
+    set({ currentUser: currentUser ?? stored.user, friends: stored.friends.map(toFriend) });
+    useChatStore.getState().showStored(stored.chats);
+  },
 
   loadFriends: async (force = false) => {
     const state = get();
@@ -114,30 +158,44 @@ export const useFriendsStore = create<FriendsState>((set, get) => ({
       return;
     }
 
-    set({ isLoading: true, error: null });
+    const setCurrent = accountScope.untilNext(set);
+    set({ isLoading: !state.hasLoadedFriends && state.friends.length === 0, error: null });
     try {
-      const friends = await invoke<FriendsFriendUser[]>('get_friends');
-      set({ friends, isLoading: false, lastFetchedAt: now });
+      const loaded = await whenSlow(invoke<LoadedFriend[]>('get_friends'), SLOW_MS, () => setCurrent({ offline: true }));
+      const friends = loaded.map(toFriend);
+      setCurrent((s) => ({
+        friends,
+        offline: false,
+        isLoading: false,
+        hasLoadedFriends: true,
+        lastFetchedAt: now,
+        activeChatFriend: s.activeChatFriend
+          ? friends.find((f) => f.uuid === s.activeChatFriend?.uuid) ?? s.activeChatFriend
+          : null,
+      }));
     } catch (e) {
-      set({ error: String(e), isLoading: false });
+      setCurrent({ error: translateApiError(e), isLoading: false, offline: isConnectionProblem(e) });
     }
   },
 
   loadPendingRequests: async () => {
+    const setCurrent = accountScope.untilNext(set);
     try {
       const pendingRequests = await invoke<FriendRequestWithUsers[]>('get_pending_requests');
-      set({ pendingRequests });
+      setCurrent({ pendingRequests });
     } catch (e) {
-      set({ error: translateApiError(e) });
+      setCurrent({ error: translateApiError(e) });
     }
   },
 
   loadCurrentUser: async () => {
+    const setCurrent = accountScope.untilNext(set);
     try {
-      const currentUser = await invoke<FriendsUser>('get_friends_user');
-      set({ currentUser });
+      const currentUser = await whenSlow(invoke<FriendsUser>('get_friends_user'), SLOW_MS, () => setCurrent({ offline: true }));
+      setCurrent({ currentUser, currentUserError: null });
     } catch (e) {
-      set({ error: translateApiError(e) });
+      const message = translateApiError(e);
+      setCurrent({ error: message, currentUserError: message, offline: isConnectionProblem(e) });
     }
   },
 
@@ -150,43 +208,53 @@ export const useFriendsStore = create<FriendsState>((set, get) => ({
     }
   },
 
-  acceptRequest: async (name: string) => {
+  acceptRequest: async (uuid: string) => {
+    const removed = requestsOf(get().pendingRequests, uuid);
+    const user = removed.flatMap((r) => r.users).find((u) => u.uuid === uuid);
+    const alreadyFriend = get().friends.some((f) => f.uuid === uuid);
+    set((state) => ({
+      pendingRequests: withoutRequestsOf(state.pendingRequests, uuid),
+      friends:
+        user && !alreadyFriend
+          ? [...state.friends, { uuid, username: user.username, state: 'OFFLINE', gameState: 'OFFLINE', clients: [], server: null, pingEnabled: true }]
+          : state.friends,
+    }));
     try {
-      await invoke('accept_friend_request', { targetName: name });
-      set((state) => ({
-        pendingRequests: state.pendingRequests.filter(
-          (r) => !r.users.some((u) => u.username === name)
-        ),
-      }));
-      await get().loadFriends();
+      await invoke('accept_friend_request', { targetUuid: uuid });
     } catch (e) {
-      set({ error: translateApiError(e) });
+      set((state) => ({
+        pendingRequests: [...state.pendingRequests, ...removed],
+        friends: alreadyFriend ? state.friends : state.friends.filter((f) => f.uuid !== uuid),
+        error: translateApiError(e),
+      }));
       throw e;
     }
   },
 
-  denyRequest: async (name: string) => {
+  denyRequest: async (uuid: string) => {
+    const removed = requestsOf(get().pendingRequests, uuid);
+    set((state) => ({ pendingRequests: withoutRequestsOf(state.pendingRequests, uuid) }));
     try {
-      await invoke('deny_friend_request', { targetName: name });
-      set((state) => ({
-        pendingRequests: state.pendingRequests.filter(
-          (r) => !r.users.some((u) => u.username === name)
-        ),
-      }));
+      await invoke('deny_friend_request', { targetUuid: uuid });
     } catch (e) {
-      set({ error: translateApiError(e) });
+      set((state) => ({ pendingRequests: [...state.pendingRequests, ...removed], error: translateApiError(e) }));
       throw e;
     }
   },
 
-  removeFriend: async (name: string, uuid: string) => {
+  removeFriend: async (uuid: string) => {
+    const removed = get().friends.find((f) => f.uuid === uuid);
+    set((state) => ({
+      friends: state.friends.filter((f) => f.uuid !== uuid),
+      ...(state.activeChatFriend?.uuid === uuid ? { activeChatFriend: null, activeView: null } : {}),
+    }));
     try {
-      await invoke('remove_friend', { targetName: name, targetUuid: uuid });
-      set((state) => ({
-        friends: state.friends.filter((f) => f.uuid !== uuid),
-      }));
+      await invoke('remove_friend', { targetUuid: uuid });
     } catch (e) {
-      set({ error: translateApiError(e) });
+      set((state) => ({
+        friends: removed && !state.friends.some((f) => f.uuid === uuid) ? [...state.friends, removed] : state.friends,
+        error: translateApiError(e),
+      }));
       throw e;
     }
   },
@@ -205,13 +273,17 @@ export const useFriendsStore = create<FriendsState>((set, get) => ({
     }
   },
 
-  togglePing: async (friendName: string) => {
+  togglePing: async (uuid: string) => {
     try {
-      const enabled = await invoke<boolean>('toggle_friend_ping', { friendName });
+      const enabled = await invoke<boolean>('toggle_friend_ping', { friendUuid: uuid });
       set((state) => ({
         friends: state.friends.map((f) =>
-          f.username === friendName ? { ...f, pingEnabled: enabled } : f
+          f.uuid === uuid ? { ...f, pingEnabled: enabled } : f
         ),
+        activeChatFriend:
+          state.activeChatFriend?.uuid === uuid
+            ? { ...state.activeChatFriend, pingEnabled: enabled }
+            : state.activeChatFriend,
       }));
       return enabled;
     } catch (e) {
@@ -220,44 +292,11 @@ export const useFriendsStore = create<FriendsState>((set, get) => ({
     }
   },
 
-  connectWebSocket: async () => {
-    try {
-      await invoke('connect_friends_websocket');
-    } catch (e) {
-      set({ error: translateApiError(e) });
-    }
-  },
-
-  disconnectWebSocket: async () => {
-    try {
-      await invoke('disconnect_friends_websocket');
-      set({ wsConnected: false });
-    } catch (e) {
-      set({ error: translateApiError(e) });
-    }
-  },
-
-  updateFriendStatus: (uuid: string, state: OnlineState) => {
+  updatePresence: (uuid: string, change: PresenceChange) => {
+    const update = (friend: FriendsFriendUser) => (sameUuid(friend.uuid, uuid) ? withPresence(friend, change) : friend);
     set((s) => ({
-      friends: s.friends.map((f) =>
-        f.uuid === uuid ? { ...f, state } : f
-      ),
-    }));
-  },
-
-  updateFriendServer: (uuid: string, server: string | null) => {
-    set((s) => ({
-      friends: s.friends.map((f) =>
-        f.uuid === uuid ? { ...f, server } : f
-      ),
-    }));
-  },
-
-  updateFriendState: (uuid: string, state: OnlineState, server?: string) => {
-    set((s) => ({
-      friends: s.friends.map((f) =>
-        f.uuid === uuid ? { ...f, state, server: server ?? f.server } : f
-      ),
+      friends: s.friends.map(update),
+      activeChatFriend: s.activeChatFriend && update(s.activeChatFriend),
     }));
   },
 
@@ -279,8 +318,8 @@ export const useFriendsStore = create<FriendsState>((set, get) => ({
     }));
   },
 
-  setWsConnected: (connected: boolean) => {
-    set({ wsConnected: connected });
+  setLiveConnected: (connected: boolean) => {
+    set({ liveConnected: connected });
   },
 
   addPendingRequest: (request: FriendRequestWithUsers) => {
@@ -295,11 +334,31 @@ export const useFriendsStore = create<FriendsState>((set, get) => ({
     }));
   },
 
-  openChat: (friend: FriendsFriendUser) => set({ activeChatFriend: friend, isSettingsOpen: false }),
-  closeChat: () => set({ activeChatFriend: null }),
-  toggleNotifications: () => set((s) => ({ notificationsEnabled: !s.notificationsEnabled })),
-  openSettings: () => set((s) => ({ isSettingsOpen: !s.isSettingsOpen, activeChatFriend: null })),
+  openChat: (friend: FriendsFriendUser) => set({
+    activeChatFriend: friend,
+    activeView: "chat",
+    isSidebarOpen: true,
+  }),
+  openView: (view) => set({
+    activeView: view,
+    activeChatFriend: null,
+    isSidebarOpen: true,
+  }),
+  closeSidebar: () => set({
+    activeView: null,
+    activeChatFriend: null,
+    isSettingsOpen: false,
+    isSidebarOpen: false,
+  }),
+  closeChat: () => set({
+    activeChatFriend: null,
+    activeView: null,
+  }),
   closeSettings: () => set({ isSettingsOpen: false }),
+  openSettings: () => set({ isSettingsOpen: true, isSidebarOpen: true }),
+  toggleNotifications: () => set((state) => ({
+    notificationsEnabled: !state.notificationsEnabled,
+  })),
   updatePrivacySetting: async (setting: string, value: boolean) => {
     try {
       await invoke('update_privacy_setting', { setting, value });
@@ -320,3 +379,5 @@ export const useFriendsStore = create<FriendsState>((set, get) => ({
     }
   },
 }));
+
+forgetOnSwitch(useFriendsStore, ['liveConnected']);

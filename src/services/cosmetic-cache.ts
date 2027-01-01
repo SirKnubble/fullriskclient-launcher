@@ -1,21 +1,25 @@
 import { invalidateAsyncResource } from "../hooks/useAsyncResource";
+import { normalizeUuid } from "../lib/uuid";
 
 const EQUIPPED_COSMETICS = "equipped-cosmetics";
 const SELECTED_ICON = "selected-icon";
 const ACTIVE_SKIN = "active-skin";
+const VANILLA_CAPE = "vanilla-cape";
 
-export function normalizePlayerId(playerId: string): string {
-  return playerId.replace(/-/g, "").toLowerCase();
-}
 
 export const cosmeticCacheKeys = {
-  equippedCosmetics: (playerId: string) => `${EQUIPPED_COSMETICS}:${normalizePlayerId(playerId)}`,
-  selectedIcon: (playerId: string) => `${SELECTED_ICON}:${normalizePlayerId(playerId)}`,
-  activeSkin: (playerId: string) => `${ACTIVE_SKIN}:${normalizePlayerId(playerId)}`,
+  equippedCosmetics: (playerId: string) => `${EQUIPPED_COSMETICS}:${normalizeUuid(playerId)}`,
+  selectedIcon: (playerId: string) => `${SELECTED_ICON}:${normalizeUuid(playerId)}`,
+  activeSkin: (playerId: string) => `${ACTIVE_SKIN}:${normalizeUuid(playerId)}`,
+  vanillaCape: (playerId: string) => `${VANILLA_CAPE}:${normalizeUuid(playerId)}`,
 };
 
 export function invalidateEquippedCosmetics(): void {
   invalidateAsyncResource(EQUIPPED_COSMETICS);
+}
+
+export function invalidateVanillaCape(): void {
+  invalidateAsyncResource(VANILLA_CAPE);
 }
 
 export function invalidateSelectedIcon(): void {

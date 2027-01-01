@@ -1,13 +1,7 @@
 use crate::error::{AppError, CommandError};
-use crate::minecraft::api::vanilla_cape_api::{VanillaCape, VanillaCapeApi, VanillaCapeInfo};
+use crate::minecraft::api::vanilla_cape_api::{VanillaCape, VanillaCapeApi};
 use crate::state::state_manager::State;
 use log::debug;
-use serde::Deserialize;
-
-#[derive(Deserialize, Debug)]
-pub struct EquipVanillaCapePayload {
-    pub cape_id: Option<String>,
-}
 
 #[tauri::command]
 pub async fn get_owned_vanilla_capes() -> Result<Vec<VanillaCape>, CommandError> {
@@ -22,6 +16,9 @@ pub async fn get_owned_vanilla_capes() -> Result<Vec<VanillaCape>, CommandError>
         .ok_or_else(|| CommandError::from(AppError::NoCredentialsError))?;
 
     debug!("Using active account: {} (UUID: {})", active_account.username, active_account.id);
+    if active_account.is_review() {
+        return Ok(Vec::new());
+    }
 
     let cape_api = VanillaCapeApi::new();
 
@@ -43,39 +40,6 @@ pub async fn get_owned_vanilla_capes() -> Result<Vec<VanillaCape>, CommandError>
 }
 
 #[tauri::command]
-pub async fn get_currently_equipped_vanilla_cape() -> Result<Option<VanillaCape>, CommandError> {
-    debug!("Command called: get_currently_equipped_vanilla_cape");
-
-    let state = State::get().await?;
-
-    let active_account = state
-        .minecraft_account_manager_v2
-        .get_active_account()
-        .await?
-        .ok_or_else(|| CommandError::from(AppError::NoCredentialsError))?;
-
-    debug!("Using active account: {} (UUID: {})", active_account.username, active_account.id);
-
-    let cape_api = VanillaCapeApi::new();
-
-    let result = cape_api
-        .get_currently_equipped_cape(&active_account.access_token)
-        .await
-        .map_err(|e| {
-            debug!("Failed to get currently equipped vanilla cape: {:?}", e);
-            CommandError::from(e)
-        });
-
-    if result.is_ok() {
-        debug!("Command completed: get_currently_equipped_vanilla_cape");
-    } else {
-        debug!("Command failed: get_currently_equipped_vanilla_cape");
-    }
-
-    result
-}
-
-#[tauri::command]
 pub async fn equip_vanilla_cape(cape_id: Option<String>) -> Result<(), CommandError> {
     debug!("Command called: equip_vanilla_cape with cape_id: {:?}", cape_id);
 
@@ -88,6 +52,9 @@ pub async fn equip_vanilla_cape(cape_id: Option<String>) -> Result<(), CommandEr
         .ok_or_else(|| CommandError::from(AppError::NoCredentialsError))?;
 
     debug!("Using active account: {} (UUID: {})", active_account.username, active_account.id);
+    if active_account.is_review() {
+        return Err(AppError::AccountError("Capes are not available for this account.".to_string()).into());
+    }
 
     let cape_api = VanillaCapeApi::new();
 
@@ -113,22 +80,4 @@ pub async fn equip_vanilla_cape(cape_id: Option<String>) -> Result<(), CommandEr
     }
 
     result
-}
-
-#[tauri::command]
-pub async fn get_vanilla_cape_info() -> Result<Vec<VanillaCapeInfo>, CommandError> {
-    debug!("Command called: get_vanilla_cape_info");
-
-    let cape_api = VanillaCapeApi::new();
-    let cape_info = cape_api.get_cape_info();
-
-    debug!("Command completed: get_vanilla_cape_info - returned {} cape info entries", cape_info.len());
-    Ok(cape_info)
-}
-
-#[tauri::command]
-pub async fn refresh_vanilla_cape_data() -> Result<(), CommandError> {
-    debug!("Command called: refresh_vanilla_cape_data");
-    debug!("Command completed: refresh_vanilla_cape_data");
-    Ok(())
 }

@@ -1,5 +1,3 @@
-"use client";
-
 import { useEffect, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { Icon } from "@iconify/react";
@@ -16,6 +14,7 @@ import {
   ImportTrustWarning,
 } from "../profiles/import/ImportSecurityPanel";
 import { ImportRemovedList } from "../profiles/import/ImportRemovedList";
+import { ImportOriginPanel } from "../profiles/import/ImportOriginPanel";
 import { useImportConfirmStore } from "../../store/import-confirm-store";
 import { useKnownProfileGroups } from "../../hooks/useKnownProfileGroups";
 import { runPackImport } from "../../utils/pack-import";
@@ -30,7 +29,6 @@ export function ImportPackConfirmModal() {
   const { t } = useTranslation();
   const navigate = useNavigate();
   const { isOpen, isLoading, preview, filePath, close } = useImportConfirmStore();
-  const [isImporting, setIsImporting] = useState(false);
   const [name, setName] = useState("");
   const [group, setGroup] = useState("");
   const [useNoriskPack, setUseNoriskPack] = useState(false);
@@ -58,7 +56,6 @@ export function ImportPackConfirmModal() {
     const target = preview?.filePath ?? filePath;
     if (!target || !trimmedName) return;
 
-    setIsImporting(true);
     close();
     const newProfileId = await runPackImport(target, {
       name: trimmedName,
@@ -66,7 +63,6 @@ export function ImportPackConfirmModal() {
       noriskPackId: useNoriskPack ? preview?.noriskPack.packId : undefined,
       clearNoriskPack: !useNoriskPack,
     });
-    setIsImporting(false);
     if (newProfileId) {
       navigate(`/profilesv2/${newProfileId}`);
     }
@@ -74,14 +70,14 @@ export function ImportPackConfirmModal() {
 
   const renderFooter = () => (
     <div className="flex flex-col-reverse sm:flex-row sm:justify-end gap-3">
-      <Button variant="secondary" onClick={close} size="md" disabled={isImporting}>
+      <Button variant="secondary" onClick={close} size="md">
         {t("common.cancel")}
       </Button>
       <Button
         variant="default"
         onClick={handleConfirm}
         size="md"
-        disabled={isLoading || isImporting || !trimmedName}
+        disabled={isLoading || !trimmedName}
         icon={<Icon icon="solar:download-bold" className="w-5 h-5 text-white" />}
       >
         {t("profiles.import.confirm")}
@@ -115,6 +111,8 @@ export function ImportPackConfirmModal() {
           </div>
         ) : (
           <>
+            {preview.origin && <ImportOriginPanel origin={preview.origin} />}
+
             <div className="space-y-4">
               <div className="flex flex-col">
                 <label className="block text-lg font-smallcaps text-white mb-2">

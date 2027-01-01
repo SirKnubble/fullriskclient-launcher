@@ -8,7 +8,6 @@ use log::{info, trace};
 use std::path::PathBuf;
 use tokio::fs;
 
-const LIBRARIES_DIR: &str = "libraries";
 const DEFAULT_CONCURRENT_DOWNLOADS: usize = 10;
 
 pub struct NeoForgeLibrariesDownload {
@@ -18,7 +17,7 @@ pub struct NeoForgeLibrariesDownload {
 
 impl NeoForgeLibrariesDownload {
     pub fn new() -> Self {
-        let base_path = LAUNCHER_DIRECTORY.meta_dir().join(LIBRARIES_DIR);
+        let base_path = LAUNCHER_DIRECTORY.libraries_dir();
         Self {
             base_path,
             concurrent_downloads: DEFAULT_CONCURRENT_DOWNLOADS,
@@ -61,11 +60,12 @@ impl NeoForgeLibrariesDownload {
 
         if !errors.is_empty() {
             info!("⚠️ Some downloads failed:");
-            for error in errors {
+            for error in &errors {
                 info!("  - {}", error);
             }
-            return Err(AppError::Download(
-                "Some library downloads failed".to_string(),
+            return Err(AppError::unreachable_or(
+                errors,
+                AppError::Download("Some library downloads failed".to_string()),
             ));
         }
 
@@ -200,11 +200,12 @@ impl NeoForgeLibrariesDownload {
 
         if !errors.is_empty() {
             info!("⚠️ Some installer library downloads failed:");
-            for error in errors {
+            for error in &errors {
                 info!("  - {}", error);
             }
-            return Err(AppError::Download(
-                "Some installer library downloads failed".to_string(),
+            return Err(AppError::unreachable_or(
+                errors,
+                AppError::Download("Some installer library downloads failed".to_string()),
             ));
         }
 
@@ -303,11 +304,12 @@ impl NeoForgeLibrariesDownload {
 
         if !errors.is_empty() {
             info!("⚠️ Some legacy library downloads failed:");
-            for error in errors {
+            for error in &errors {
                 info!("  - {}", error);
             }
-            return Err(AppError::Download(
-                "Some legacy library downloads failed".to_string(),
+            return Err(AppError::unreachable_or(
+                errors,
+                AppError::Download("Some legacy library downloads failed".to_string()),
             ));
         }
 

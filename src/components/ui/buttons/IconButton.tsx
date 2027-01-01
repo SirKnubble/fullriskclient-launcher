@@ -1,22 +1,16 @@
-"use client";
-
 import type React from "react";
 import { forwardRef, useRef, useState } from "react";
 import { cn } from "../../../lib/utils";
 import { gsap } from "gsap";
 import { useThemeStore } from "../../../store/useThemeStore";
 import { ThemedSurface } from "../ThemedSurface";
-import {
+import { 
   getVariantColors,
-  getSizeClasses,
-  getBorderRadiusClass,
-  getAccessibilityProps,
   type ComponentSize,
-  type ComponentVariant,
+  type ComponentVariant 
 } from "../design-system";
 
-interface IconButtonProps
-  extends React.ButtonHTMLAttributes<HTMLButtonElement> {
+interface IconButtonProps extends React.ButtonHTMLAttributes<HTMLButtonElement> {
   variant?: ComponentVariant;
   displayVariant?: "button" | "ghost" | "themed-surface";
   size?: ComponentSize;
@@ -24,13 +18,6 @@ interface IconButtonProps
   shadowDepth?: "default" | "short" | "none";
   label?: string;
   description?: string;
-}
-
-interface RippleType {
-  x: number;
-  y: number;
-  size: number;
-  id: number;
 }
 
 export const IconButton = forwardRef<HTMLButtonElement, IconButtonProps>(
@@ -51,14 +38,10 @@ export const IconButton = forwardRef<HTMLButtonElement, IconButtonProps>(
     ref,
   ) => {
     const buttonRef = useRef<HTMLButtonElement>(null);
-    const [ripples, setRipples] = useState<RippleType[]>([]);
-    const rippleCounter = useRef(0);
     const accentColor = useThemeStore((state) => state.accentColor);
-    const uiStylePreset = useThemeStore((state) => state.uiStylePreset);
     const isBackgroundAnimationEnabled = useThemeStore(
       (state) => state.isBackgroundAnimationEnabled,
     );
-    const isFullRiskStyle = uiStylePreset === "fullrisk";
     const [isPressed, setIsPressed] = useState(false);
     const [isHovered, setIsHovered] = useState(false);
 
@@ -133,14 +116,7 @@ export const IconButton = forwardRef<HTMLButtonElement, IconButtonProps>(
         variant === "3d" &&
         shadowDepth !== "none"
       );
-    };
-    const colors = getVariantColors(variant, accentColor);
-    const radiusClass = getBorderRadiusClass();
-    const accessibilityProps = getAccessibilityProps({
-      label,
-      description,
-      disabled,
-    });
+    };    const colors = getVariantColors(variant, accentColor);
     const getIconButtonSizeClasses = () => {
       switch (size) {
         case "xs": return "h-[36px] w-[36px] p-2 text-xs";
@@ -156,18 +132,12 @@ export const IconButton = forwardRef<HTMLButtonElement, IconButtonProps>(
 
     const getIconSize = () => {
       switch (size) {
-        case "xs":
-          return "w-4 h-4";
-        case "sm":
-          return "w-5 h-5";
-        case "md":
-          return "w-6 h-6";
-        case "lg":
-          return "w-7 h-7";
-        case "xl":
-          return "w-8 h-8";
-        default:
-          return "w-6 h-6";
+        case "xs": return "w-4 h-4";
+        case "sm": return "w-5 h-5";
+        case "md": return "w-6 h-6";
+        case "lg": return "w-7 h-7";
+        case "xl": return "w-8 h-8";
+        default: return "w-6 h-6";
       }
     };
 
@@ -181,13 +151,6 @@ export const IconButton = forwardRef<HTMLButtonElement, IconButtonProps>(
 
       if (variant === "flat" || variant === "flat-secondary") {
         return `${colors.main}30`;
-      }
-
-      if (variant === "3d") {
-        if (!isFullRiskStyle) {
-          return `${colors.main}${isHovered ? "50" : "30"}`;
-        }
-        return isHovered ? `${colors.light}` : `${colors.main}`;
       }
 
       const baseOpacity = isHovered ? "50" : "30";
@@ -251,17 +214,10 @@ export const IconButton = forwardRef<HTMLButtonElement, IconButtonProps>(
       }
 
       if (variant === "3d") {
-        if (isFullRiskStyle) {
-          return shadowDepth === "none"
-            ? "border-[3px]"
-            : "border-[3px] border-b-[7px]";
-        }
         return shadowDepth === "none" ? "border-2" : "border-2 border-b-4";
       }
 
-      return isFullRiskStyle
-        ? "border-[2px] border-b-[4px]"
-        : "border border-b-2";
+      return "border border-b-2";
     };
 
     const getShadowClasses = () => {
@@ -289,12 +245,8 @@ export const IconButton = forwardRef<HTMLButtonElement, IconButtonProps>(
         onMouseEnter={handleMouseEnter}
         onMouseLeave={handleMouseLeave}
         className={cn(
-          isFullRiskStyle
-            ? "font-smallcaps relative overflow-hidden"
-            : "font-smallcaps relative overflow-hidden backdrop-blur-md",
-          isFullRiskStyle
-            ? "text-white tracking-wider"
-            : "rounded-md text-white tracking-wider",
+          "font-smallcaps relative overflow-hidden backdrop-blur-md",
+          "rounded-md text-white tracking-wider",
           "flex items-center justify-center",
           "text-shadow-sm",
           getBorderClasses(),
@@ -305,14 +257,9 @@ export const IconButton = forwardRef<HTMLButtonElement, IconButtonProps>(
           className,
         )}
         style={{
-          ...(isFullRiskStyle
-            ? { background: getBackgroundColor() }
-            : { backgroundColor: getBackgroundColor() }),
+          backgroundColor: getBackgroundColor(),
           borderColor: getBorderColor(),
-          borderBottomColor:
-            variant === "3d" && isFullRiskStyle
-              ? "#094f86"
-              : getBorderBottomColor(),
+          borderBottomColor: getBorderBottomColor(),
           boxShadow: getBoxShadow(),
           color: colors.text,
           filter: isHovered && !disabled ? "brightness(1.1)" : "brightness(1)",
@@ -332,8 +279,7 @@ export const IconButton = forwardRef<HTMLButtonElement, IconButtonProps>(
                 opacity: isHovered ? 1 : 0.8,
               }}
             />
-          )}{" "}
-        <span
+          )}        <span
           className={cn(
             "relative z-10 flex items-center justify-center transition-transform duration-200",
             getIconSize(),
@@ -350,8 +296,7 @@ export const IconButton = forwardRef<HTMLButtonElement, IconButtonProps>(
 
     if (displayVariant === "themed-surface") {
       const surfaceBaseColorHex =
-        variant === "default" || variant === "ghost" ? undefined : colors.main;
-      return (
+        variant === "default" || variant === "ghost" ? undefined : colors.main;      return (
         <ThemedSurface
           baseColorHex={surfaceBaseColorHex}
           className={cn(sizeClasses, "!p-0", className)}

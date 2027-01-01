@@ -1,12 +1,9 @@
 import {
-  ModPlatform,
   type UnifiedModSearchParams,
   type UnifiedModSearchResponse,
   type UnifiedModVersionsParams,
   type UnifiedModpackVersionsResponse,
   type UnifiedVersionResponse,
-  type UnifiedProjectType,
-  type UnifiedSortType,
   type UnifiedUpdateCheckRequest,
   type UnifiedUpdateCheckResponse,
   type UnifiedVersion,
@@ -17,6 +14,13 @@ import type { CacheBehaviour, ModPackSource } from "../types/profile";
 import type { SwitchContentVersionPayload, ContentType } from "../types/content";
 import type { LocalContentItem } from "../types/profile";
 import { invoke } from "@tauri-apps/api/core";
+
+export interface ModConflict {
+    name: string;
+    version: string;
+    other_name: string;
+    other_version: string;
+}
 
 export interface BatchUpdateResult {
     applied: number[];
@@ -77,6 +81,10 @@ class UnifiedService {
         payloads: SwitchContentVersionPayload[]
     ): Promise<BatchUpdateResult> {
         return invoke<BatchUpdateResult>("update_contents_from_profile", { payloads });
+    }
+
+    static async findModConflicts(profileId: string): Promise<ModConflict[]> {
+        return invoke<ModConflict[]>("find_mod_conflicts", { profileId });
     }
 
     static async switchModpackVersion(request: ModpackSwitchRequest): Promise<ModpackSwitchResponse> {

@@ -159,7 +159,7 @@ export const ModrinthSearch: React.FC<ModrinthSearchProps> = ({
   >({});
 
   const [categoryTransition, setCategoryTransition] = useState(false);
-  const categoryTransitionTimer = useRef<NodeJS.Timeout | null>(null);
+  const categoryTransitionTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const {
     installState: addingModState,

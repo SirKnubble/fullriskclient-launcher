@@ -88,7 +88,9 @@ export function FullRiskProfileCard({
     let isMounted = true;
 
     const loadBanner = async () => {
-      if (!profile.background?.source) {
+      const backgroundSource =
+        profile.background?.type === "image" ? profile.background.source : null;
+      if (!backgroundSource) {
         if (isMounted) {
           setResolvedBannerUrl(mappedBannerUrl);
         }
@@ -97,7 +99,7 @@ export function FullRiskProfileCard({
 
       try {
         const resolvedPath = await resolveImagePath(
-          profile.background.source,
+          backgroundSource,
           profile.id,
         );
         if (!isMounted || !resolvedPath) {
@@ -108,7 +110,7 @@ export function FullRiskProfileCard({
           "absolutePath",
           "relativePath",
           "relativeProfile",
-        ].includes(profile.background.source.type)
+        ].includes(backgroundSource.type)
           ? convertFileSrc(resolvedPath)
           : resolvedPath;
 
@@ -435,8 +437,6 @@ export function FullRiskProfileCard({
         items={contextMenuItems.filter(
           (item) => !item.destructive || !profile.is_standard_version,
         )}
-        positionMode="fixed"
-        closeOnScroll={true}
         onClose={() => {
           setIsContextMenuOpen(false);
           setOpenContextMenuId(null);
