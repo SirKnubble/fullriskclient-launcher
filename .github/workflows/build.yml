@@ -85,7 +85,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get remove -y libunwind-14-dev || true
-          sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev patchelf libunwind-dev libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev libpulse-dev
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev patchelf libasound2-dev libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev libpulse-dev libseccomp-dev
 
       - name: setup Java
         uses: actions/setup-java@v4
@@ -164,7 +164,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get remove -y libunwind-14-dev || true
-          sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev patchelf rpm flatpak flatpak-builder libfuse2 libunwind-dev libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev libpulse-dev
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev patchelf rpm flatpak flatpak-builder libfuse2 libasound2-dev libseccomp-dev libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev libpulse-dev gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-plugins-bad gstreamer1.0-libav
           sudo apt-get install -y snapcraft
 
       - name: Setup Node
@@ -248,6 +248,25 @@ jobs:
         if: matrix.platform == 'macos-latest'
         run: node scripts/stage-native-deps.mjs --target ${{ matrix.target }}
 
+      - name: Stage and pack the Linux capture runtime
+        if: matrix.platform == 'ubuntu-22.04' && startsWith(github.ref, 'refs/tags/')
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo apt-get remove -y libunwind-14-dev || true
+          sudo apt-get install -y libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev libpulse-dev zip
+          node scripts/setup-native-deps.mjs --required
+          yarn stage-native --required
+          out_dir="$RUNNER_TEMP/capture-runtime"
+          yarn pack-capture-runtime --out "$out_dir"
+          asset=NoRiskClient-Linux-capture-runtime.zip
+          zip="$out_dir/$asset"
+          hash=$(tr -d '[:space:]' < "$zip.sha256")
+          [[ "$hash" =~ ^[0-9a-f]{64}$ ]] || { echo "the capture runtime hash is not a SHA256 digest: '$hash'"; exit 1; }
+          echo "LINUX_CAPTURE_RUNTIME_ASSET=$asset" >> "$GITHUB_ENV"
+          echo "LINUX_CAPTURE_RUNTIME_ZIP=$zip" >> "$GITHUB_ENV"
+          echo "NRC_CAPTURE_RUNTIME_SHA256=$hash" >> "$GITHUB_ENV"
+
       - name: Build the Windows app
         if: matrix.platform == 'windows-latest' && startsWith(github.ref, 'refs/tags/')
         run: yarn tauri build --verbose --no-bundle
@@ -264,6 +283,23 @@ jobs:
           $hash = (Get-FileHash -Algorithm SHA256 $env:WINDOWS_LAUNCHER_EXE).Hash
           echo "WINDOWS_LAUNCHER_SHA256=$hash" >> $env:GITHUB_ENV
           Write-Host "launcher carries capture runtime $env:NRC_CAPTURE_RUNTIME_SHA256"
+
+      - name: Verify the Linux launcher and stage the capture runtime
+        if: matrix.platform == 'ubuntu-22.04' && startsWith(github.ref, 'refs/tags/')
+        shell: bash
+        run: |
+          set -euo pipefail
+          if ! grep -qa "$NRC_CAPTURE_RUNTIME_SHA256" src-tauri/target/release/noriskclient-launcher-v3; then
+            echo "the launcher was built without the current capture runtime hash; a cached build must have been reused"
+            exit 1
+          fi
+          zip_hash=$(sha256sum "$LINUX_CAPTURE_RUNTIME_ZIP" | cut -d' ' -f1)
+          if [ "$zip_hash" != "$NRC_CAPTURE_RUNTIME_SHA256" ]; then
+            echo "the capture runtime archive changed after its hash was compiled in"
+            exit 1
+          fi
+          cp "$LINUX_CAPTURE_RUNTIME_ZIP" "${{ matrix.output_path }}/appimage/"
+          echo "capture runtime $LINUX_CAPTURE_RUNTIME_ASSET ($zip_hash) staged for upload"
 
       - name: Bundle the Windows app
         if: matrix.platform == 'windows-latest' && startsWith(github.ref, 'refs/tags/')
@@ -586,6 +622,7 @@ jobs:
           path: |
             ${{ matrix.artifact_paths }}
             ${{ matrix.platform == 'windows-latest' && startsWith(github.ref, 'refs/tags/') && format('{0}/nsis/{1}', matrix.output_path, env.CAPTURE_RUNTIME_ASSET) || '' }}
+            ${{ matrix.platform == 'ubuntu-22.04' && startsWith(github.ref, 'refs/tags/') && format('{0}/appimage/{1}', matrix.output_path, env.LINUX_CAPTURE_RUNTIME_ASSET) || '' }}
           if-no-files-found: warn
 
   release:
