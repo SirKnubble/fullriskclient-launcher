@@ -1,15 +1,22 @@
-use crate::config::{ProjectDirsExt, LAUNCHER_DIRECTORY};
+use crate::config::LAUNCHER_DIRECTORY;
+use crate::commands::content_command::InstallContentPayload;
 use crate::error::AppError;
 use crate::error::Result;
-use crate::integrations::modrinth::{self, ModrinthDependencyType, ModrinthVersion};
+use crate::integrations::fabric_manifest::{is_newer_version, FabricManifest};
+use crate::integrations::mod_lookup::mod_from_unified_version;
+use crate::integrations::norisk_packs::NoriskPackDefinition;
+use crate::integrations::unified_mod::UnifiedVersion;
+use crate::minecraft::downloads::mod_downloader::ModDownloadService;
 use crate::state::post_init::PostInitializationHandler;
 use crate::utils::backup_utils::{self, BackupConfig};
+use crate::utils::file_names::is_sources_jar;
+use crate::utils::file_utils::read_file_content_lossy;
 use crate::utils::hash_utils;
 use crate::utils::mc_utils;
+use crate::utils::norisk_dependencies::with_following_modules;
 use crate::utils::path_utils;
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
-use futures::future::BoxFuture;
 use log::{error, info, trace, warn};
 use serde::{Deserialize, Serialize};
 use serde_json;
@@ -56,6 +63,17 @@ pub enum ModSource {
     }, // New variant for CurseForge mods
 }
 
+impl ModSource {
+    pub fn sha1(&self) -> Option<&str> {
+        match self {
+            Self::Modrinth { file_hash_sha1, .. } | Self::CurseForge { file_hash_sha1, .. } => {
+                file_hash_sha1.as_deref()
+            }
+            _ => None,
+        }
+    }
+}
+
 #[derive(Serialize, Deserialize, Clone, Debug)]
 pub struct Mod {
     #[serde(default = "Uuid::new_v4")] // Assign a new UUID if missing
@@ -88,14 +106,16 @@ pub struct Mod {
 }
 
 impl Mod {
-    pub fn targets_game_version(&self, mc_version: &str) -> bool {
+    pub fn is_built_for(&self, mc_version: &str) -> bool {
         match &self.game_versions {
-            Some(versions) if !versions.is_empty() => {
-                versions.iter().any(|v| v == mc_version)
-                    || self.force_include_versions.iter().any(|v| v == mc_version)
-            }
+            Some(versions) if !versions.is_empty() => versions.iter().any(|v| v == mc_version),
             _ => true,
         }
+    }
+
+    pub fn targets_game_version(&self, mc_version: &str) -> bool {
+        self.is_built_for(mc_version)
+            || self.force_include_versions.iter().any(|v| v == mc_version)
     }
 
     #[allow(deprecated)]
@@ -169,6 +189,43 @@ pub enum ImageSource {
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(tag = "type", rename_all = "snake_case", from = "StoredCardBackground")]
+pub enum CardBackground {
+    Pattern { id: u8 },
+    Screenshot,
+    Block { id: String },
+    Image { source: ImageSource },
+}
+
+#[derive(Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+enum TaggedCardBackground {
+    Pattern { id: u8 },
+    Screenshot,
+    Block { id: String },
+    Image { source: ImageSource },
+}
+
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum StoredCardBackground {
+    Tagged(TaggedCardBackground),
+    Legacy(ProfileBanner),
+}
+
+impl From<StoredCardBackground> for CardBackground {
+    fn from(stored: StoredCardBackground) -> Self {
+        match stored {
+            StoredCardBackground::Tagged(TaggedCardBackground::Pattern { id }) => Self::Pattern { id },
+            StoredCardBackground::Tagged(TaggedCardBackground::Screenshot) => Self::Screenshot,
+            StoredCardBackground::Tagged(TaggedCardBackground::Block { id }) => Self::Block { id },
+            StoredCardBackground::Tagged(TaggedCardBackground::Image { source }) => Self::Image { source },
+            StoredCardBackground::Legacy(banner) => Self::Image { source: banner.source },
+        }
+    }
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 pub struct ProfileBanner {
     pub source: ImageSource,
 }
@@ -214,7 +271,7 @@ pub struct Profile {
     #[serde(default)]
     pub banner: Option<ProfileBanner>, // Banner/background image for the profile
     #[serde(default)]
-    pub background: Option<ProfileBanner>,
+    pub background: Option<CardBackground>,
     #[serde(default)]
     pub norisk_information: Option<NoriskInformation>,
     /// Information about this profile's modpack origin (if it was created from a modpack)
@@ -235,6 +292,16 @@ pub struct Profile {
 }
 
 impl Profile {
+    pub fn matching_mod_ids(&self, mod_id: Option<Uuid>, sha1: Option<&str>) -> Vec<Uuid> {
+        self.mods
+            .iter()
+            .filter(|entry| {
+                Some(entry.id) == mod_id || (sha1.is_some() && entry.source.sha1() == sha1)
+            })
+            .map(|entry| entry.id)
+            .collect()
+    }
+
     pub async fn effective_norisk_pack_id(&self) -> Option<String> {
         let original = self.selected_norisk_pack_id.as_deref()?;
         Some(
@@ -249,8 +316,6 @@ fn default_true() -> bool {
 
 #[derive(Serialize, Deserialize, Clone, Debug)]
 pub struct NoriskInformation {
-    #[serde(default)]
-    pub keep_local_assets: bool,
     #[serde(default)]
     pub is_experimental: bool,
     #[serde(default = "default_true")]
@@ -346,6 +411,7 @@ impl ModLoader {
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug)]
+#[serde(from = "StoredProfileSettings")]
 pub struct ProfileSettings {
     pub java_path: Option<String>, // Java Pfad
     #[serde(default)]
@@ -371,10 +437,80 @@ pub struct ProfileSettings {
     pub fullscreen: bool, // Vollbild
     #[serde(default)]
     pub extra_game_args: Vec<String>, // Zusätzliche Argumente für das Spiel
-    #[serde(default)] // Für Abwärtskompatibilität
-    pub custom_jvm_args: Option<String>, // Zusätzliche JVM-Argumente als String
+    #[serde(default)]
+    pub use_custom_jvm_args: bool,
+    #[serde(default)]
+    pub jvm_args: String,
     #[serde(default)]
     pub quick_play_path: Option<String>, // Quick Play Pfad für direkten Welt-/Server-Start
+    #[serde(default, skip_serializing_if = "crate::minecraft::launch::sandbox::SandboxOverrides::is_unset")]
+    pub sandbox: crate::minecraft::launch::sandbox::SandboxOverrides,
+}
+
+impl ProfileSettings {
+    pub fn enabled_jvm_args(&self) -> Option<&str> {
+        enabled_jvm_args(self.use_custom_jvm_args, &self.jvm_args)
+    }
+}
+
+pub fn enabled_jvm_args(enabled: bool, args: &str) -> Option<&str> {
+    (enabled && !args.trim().is_empty()).then_some(args)
+}
+
+#[derive(Deserialize, Default)]
+struct StoredProfileSettings {
+    #[serde(default)]
+    java_path: Option<String>,
+    #[serde(default)]
+    use_custom_java_path: bool,
+    #[serde(default)]
+    use_overwrite_loader_version: bool,
+    #[serde(default)]
+    overwrite_loader_version: Option<String>,
+    #[serde(default)]
+    overwrite_loader_versions: HashMap<String, String>,
+    #[serde(default)]
+    memory: Option<MemorySettings>,
+    #[serde(default)]
+    resolution: Option<WindowSize>,
+    #[serde(default)]
+    fullscreen: bool,
+    #[serde(default)]
+    extra_game_args: Vec<String>,
+    #[serde(default)]
+    use_custom_jvm_args: Option<bool>,
+    #[serde(default)]
+    jvm_args: Option<String>,
+    #[deprecated(note = "replaced by `jvm_args` + `use_custom_jvm_args`; only read to migrate old profiles")]
+    #[serde(default)]
+    custom_jvm_args: Option<String>,
+    #[serde(default)]
+    quick_play_path: Option<String>,
+    #[serde(default)]
+    sandbox: crate::minecraft::launch::sandbox::SandboxOverrides,
+}
+impl From<StoredProfileSettings> for ProfileSettings {
+    #[allow(deprecated)]
+    fn from(stored: StoredProfileSettings) -> Self {
+        let legacy_args = stored.custom_jvm_args.filter(|args| !args.trim().is_empty());
+        let use_custom_jvm_args = stored.use_custom_jvm_args.unwrap_or(legacy_args.is_some());
+        let jvm_args = stored.jvm_args.or(legacy_args).unwrap_or_default();
+        ProfileSettings {
+            java_path: stored.java_path,
+            use_custom_java_path: stored.use_custom_java_path,
+            use_overwrite_loader_version: stored.use_overwrite_loader_version,
+            overwrite_loader_version: stored.overwrite_loader_version,
+            overwrite_loader_versions: stored.overwrite_loader_versions,
+            memory: stored.memory.unwrap_or_default(),
+            resolution: stored.resolution,
+            fullscreen: stored.fullscreen,
+            extra_game_args: stored.extra_game_args,
+            use_custom_jvm_args,
+            jvm_args,
+            quick_play_path: stored.quick_play_path,
+            sandbox: stored.sandbox,
+        }
+    }
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
@@ -439,10 +575,6 @@ pub struct ProfileBackupInfo {
     pub profile_count: usize,
 }
 
-#[cfg(test)]
-#[path = "profile_state_test.rs"]
-mod tests;
-
 pub(crate) fn mod_project_key(source: &ModSource) -> Option<(&'static str, &str)> {
     match source {
         ModSource::Modrinth { project_id, .. } => Some(("modrinth", project_id.as_str())),
@@ -483,6 +615,17 @@ pub fn find_mod_by_project(mods: &[Mod], source: &ModSource) -> Option<usize> {
 pub fn find_mod_by_project_id(mods: &[Mod], project_id: &str) -> Option<usize> {
     mods.iter()
         .position(|m| mod_project_key(&m.source).map(|(_, id)| id) == Some(project_id))
+}
+
+pub fn installed_dependency<'a>(profile: &'a Profile, project_id: &str) -> Option<&'a Mod> {
+    let mut copies = profile
+        .mods
+        .iter()
+        .filter(|m| mod_project_key(&m.source).is_some_and(|(_, id)| id == project_id));
+    copies
+        .clone()
+        .find(|m| m.targets_game_version(&profile.game_version))
+        .or_else(|| copies.next())
 }
 
 pub(crate) fn mod_source_from_payload(
@@ -554,7 +697,7 @@ pub enum ModUpsert {
     Added(Mod),
 }
 
-pub(crate) fn upsert_mod_from_payload(
+pub fn upsert_mod_from_payload(
     existing: &[Mod],
     payload: &crate::commands::content_command::InstallContentPayload,
     force_include_versions: Vec<String>,
@@ -566,6 +709,11 @@ pub(crate) fn upsert_mod_from_payload(
         Some(index) => {
             let mut entry = existing[index].clone();
             replace_mod_with_payload(&mut entry, payload, source);
+            for version in force_include_versions {
+                if !entry.force_include_versions.contains(&version) {
+                    entry.force_include_versions.push(version);
+                }
+            }
             ModUpsert::Replaced(entry)
         }
         None => ModUpsert::Added(mod_from_payload(payload, source, force_include_versions)),
@@ -615,6 +763,13 @@ pub struct ProfileStoreStatus {
     pub legacy_json_available: bool,
 }
 
+fn require_playable_file(mod_name: &str, file_name: &str) -> Result<()> {
+    if is_sources_jar(file_name) {
+        return Err(AppError::SourcesJar(mod_name.to_string()));
+    }
+    Ok(())
+}
+
 /// Rewrite an installed mod in-place to a [`UnifiedVersion`] (Modrinth or CurseForge): source,
 /// version, game versions, loader, and force-include the profile MC if the version omits it.
 /// Shared by both unified version-switch paths. Errors if the version has no file.
@@ -631,6 +786,10 @@ fn apply_unified_version_to_mod(
         .find(|f| f.primary)
         .or_else(|| v.files.first())
         .ok_or_else(|| AppError::Other(format!("Unified version {} has no file", v.id)))?;
+    require_playable_file(
+        m.display_name.as_deref().unwrap_or(&v.name),
+        &primary_file.filename,
+    )?;
 
     m.source = match v.source {
         ModPlatform::Modrinth => ModSource::Modrinth {
@@ -700,6 +859,7 @@ impl ProfileManager {
         })
     }
 
+    // Renamed from load_profiles to avoid conflict, made internal
     pub async fn list_profile_backups(&self) -> Result<Vec<ProfileBackupInfo>> {
         let backups = backup_utils::list_backups(&self.profiles_path, Some("profiles")).await?;
         let mut out = Vec::with_capacity(backups.len());
@@ -769,7 +929,7 @@ impl ProfileManager {
     async fn prune_database_snapshots(&self) {
         const KEEP: usize = 10;
 
-        let dir = LAUNCHER_DIRECTORY.meta_dir().join("backups").join("db");
+        let dir = backup_utils::database_backup_dir();
         let Ok(mut entries) = std::fs::read_dir(&dir) else {
             return;
         };
@@ -817,17 +977,19 @@ impl ProfileManager {
     }
 
     async fn snapshot_database(&self, label: &str) {
-        let destination = LAUNCHER_DIRECTORY
-            .meta_dir()
-            .join("backups")
-            .join("db")
+        let destination = backup_utils::database_backup_dir()
             .join(format!("app.db.{}.{}", Utc::now().timestamp(), label));
         if let Err(e) = crate::state::db::vacuum_into(&self.db, &destination).await {
             warn!("Could not snapshot the database before {}: {}", label, e);
         }
     }
 
-    /// Registers a throwaway profile in memory without persisting it.
+    /// Inserts a profile into the in-memory map WITHOUT persisting to
+    /// `profiles.json`. Used for throwaway temp profiles (CLI `temp` subcommand)
+    /// so that by-id lookups during launch — `get_profile`,
+    /// `get_profile_instance_path`, `list_custom_mods`, ProcessManager
+    /// playtime/crash handling — all succeed. `save_profiles()` filters these
+    /// out by their `temp/` path prefix, so they never reach disk.
     pub async fn register_transient_profile(&self, profile: Profile) {
         self.transient.write().await.insert(profile.id);
         let id = profile.id;
@@ -912,6 +1074,36 @@ impl ProfileManager {
             profiles.insert(id, profile);
         }
         self.save_profile(id).await?;
+        Ok(())
+    }
+
+    pub async fn patch_profile(
+        &self,
+        id: Uuid,
+        patch: crate::state::profile_patch::ProfilePatch,
+    ) -> Result<Profile> {
+        let current = self.get_profile(id).await?;
+        let profile = {
+            let mut profiles = self.profiles.write().await;
+            let profile = profiles.entry(id).or_insert(current);
+            patch.apply(profile);
+            profile.clone()
+        };
+        self.save_profile_fields(id).await?;
+        Ok(profile)
+    }
+
+    async fn save_profile_fields(&self, id: Uuid) -> Result<()> {
+        let _guard = self.save_lock.lock().await;
+
+        let transient = self.transient.read().await.clone();
+        let profile = match self.profiles.read().await.get(&id) {
+            Some(profile) if should_persist(profile, &transient) => profile.clone(),
+            _ => return Ok(()),
+        };
+
+        self.store.upsert_profile_fields(&profile).await?;
+        self.persisted.lock().await.remove(&id);
         Ok(())
     }
 
@@ -1153,296 +1345,6 @@ impl ProfileManager {
         Ok(())
     }
 
-    // Add a new mod to a specific profile
-    fn add_modrinth_mod_internal<'a>(
-        &'a self,
-        profile_id: Uuid,
-        project_id: String,
-        version_id: String,
-        file_name: String,
-        download_url: String,
-        file_hash_sha1: Option<String>,
-        // Optional details for better Mod struct population
-        mod_name: Option<String>,
-        version_number: Option<String>,
-        // Loaders and game versions associated with *this specific version* being added
-        loaders: Option<Vec<String>>,
-        game_versions: Option<Vec<String>>,
-        // Flag to control dependency fetching
-        add_dependencies: bool,
-        // Internal parameter to prevent infinite loops
-        visited_mods: HashSet<(String, String)>,
-    ) -> BoxFuture<'a, Result<()>> {
-        // Return type is BoxFuture
-        Box::pin(async move {
-            let display_name_log = mod_name.as_deref().unwrap_or(&project_id);
-            let version_log = version_number.as_deref().unwrap_or(&version_id);
-            info!(
-                "Processing Modrinth mod {} (Version {}) for profile {}. Add dependencies: {}",
-                display_name_log, version_log, profile_id, add_dependencies
-            );
-
-            let mod_key = (project_id.clone(), version_id.clone());
-            if visited_mods.contains(&mod_key) {
-                info!(
-                    "Skipping already processed mod/dependency: {} ({})",
-                    display_name_log, version_log
-                );
-                return Ok(());
-            }
-            let mut visited_mods_clone = visited_mods.clone();
-            visited_mods_clone.insert(mod_key);
-
-            let source = ModSource::Modrinth {
-                project_id: project_id.clone(),
-                version_id: version_id.clone(),
-                file_name: file_name.clone(),
-                download_url: download_url.clone(),
-                file_hash_sha1: file_hash_sha1.clone(),
-            };
-
-            let mut touched: Option<Uuid> = None;
-            {
-                let mut profiles = self.profiles.write().await;
-                if let Some(profile) = profiles.get_mut(&profile_id) {
-                    if !profile.mods.iter().any(|m| m.source == source) {
-                        info!(
-                            "Adding mod {} ({}) to profile {}",
-                            display_name_log, version_log, profile_id
-                        );
-
-                        let force_include_versions = match &game_versions {
-                            Some(list) if !list.contains(&profile.game_version) => {
-                                vec![profile.game_version.clone()]
-                            }
-                            _ => Vec::new(),
-                        };
-
-                        #[allow(deprecated)]
-                        let mut new_mod = Mod {
-                            id: Uuid::new_v4(),
-                            source: source.clone(),
-                            enabled: true,
-                            display_name: mod_name.clone().or_else(|| Some(file_name.clone())),
-                            version: version_number.clone(),
-                            game_versions: game_versions.clone(),
-                            file_name_override: None,
-                            associated_loader: None,
-                            mod_loaders: Vec::new(),
-                            modpack_origin: None, // Manually added mod
-                            updates_enabled: true, // Updates enabled by default
-                            force_include_versions,
-                            extra: Default::default(),
-                        };
-                        new_mod.set_loader_names(loaders.as_deref().unwrap_or_default());
-                        touched = Some(new_mod.id);
-                        profile.mods.push(new_mod);
-                    } else {
-                        info!(
-                            "Mod {} ({}) already exists in profile {}. Skipping addition.",
-                            display_name_log, version_log, profile_id
-                        );
-                    }
-                } else {
-                    return Err(AppError::ProfileNotFound(profile_id));
-                }
-            }
-
-            if let Some(touched) = touched {
-                self.save_mods(profile_id, &[touched]).await?;
-                info!(
-                    "Profile saved after adding mod {} ({})",
-                    display_name_log, version_log
-                );
-            }
-
-            if add_dependencies {
-                info!(
-                    "Fetching dependencies for {} ({})",
-                    display_name_log, version_log
-                );
-
-                let profile_details = self.get_profile(profile_id).await?;
-                let profile_loader_str = profile_details.loader.as_str().to_string();
-                let profile_game_version = profile_details.game_version.clone();
-
-                match modrinth::get_mod_versions(project_id.clone(), None, None).await {
-                    Ok(versions) => {
-                        if let Some(version_info) =
-                            versions.into_iter().find(|v| v.id == version_id)
-                        {
-                            info!(
-                                "Found {} dependencies for {} ({})",
-                                version_info.dependencies.len(),
-                                display_name_log,
-                                version_log
-                            );
-
-                            for dependency in version_info.dependencies {
-                                if dependency.dependency_type == ModrinthDependencyType::Required {
-                                    info!("Processing required dependency: Project={:?}, Version={:?}", dependency.project_id, dependency.version_id);
-
-                                    if let Some(dep_project_id) = dependency.project_id {
-                                        info!("Attempting to find compatible version for dependency project '{}'", dep_project_id);
-
-                                        let target_version_id = dependency.version_id;
-
-                                        // Fetch dependency versions compatible with the profile's loader, but *without* filtering by game version yet.
-                                        // Game version filtering will happen below based on the *parent mod's* requirements.
-                                        match modrinth::get_mod_versions(
-                                            dep_project_id.clone(), 
-                                            Some(vec![profile_loader_str.clone()]), 
-                                            None // <-- Removed game_version filter here
-                                        ).await {
-                                            Ok(dep_versions) => {
-                                                let mut best_dep_version: Option<&ModrinthVersion> = None;
-
-                                                // If a specific dependency version was requested, try to find that first.
-                                                if let Some(tv_id) = &target_version_id { // Borrow tv_id
-                                                    best_dep_version = dep_versions.iter().find(|v| &v.id == tv_id);
-                                                    if best_dep_version.is_none() {
-                                                        warn!("Requested dependency version '{}' not found or not compatible with profile's loader for project '{}'. Trying to find best alternative.", tv_id, dep_project_id);
-                                                    }
-                                                }
-                                                
-                                                // If no specific version requested or found, find the best compatible version.
-                                                if best_dep_version.is_none() {
-                                                    
-                                                    // Determine the target game versions for filtering: use the PARENT mod's versions (from version_info) if available (non-empty), else fallback to profile's.
-                                                    let target_game_versions_for_dep: Vec<String> = if !version_info.game_versions.is_empty() {
-                                                        // Use the parent mod's game versions if the list is not empty
-                                                        version_info.game_versions.clone()
-                                                    } else {
-                                                         // Otherwise, fallback to the profile's game version
-                                                         warn!("Parent mod {} ({}) did not provide specific game versions in its fetched data (version_info) or list was empty. Falling back to profile game version '{}' for dependency '{}' lookup.", display_name_log, version_log, profile_game_version, dep_project_id);
-                                                        vec![profile_game_version.clone()]
-                                                    };
-                                                    
-                                                     // Attempt 1: among versions supporting the target game versions, pick the one
-                                                     // CONTEMPORANEOUS with the parent — the newest dep version published at-or-before
-                                                     // the parent's release date. Installing the absolute newest dep for an OLD parent
-                                                     // (e.g. switching Iris to its oldest version) wrongly pulls a brand-new Sodium.
-                                                     let parent_date = version_info.date_published.as_str();
-                                                     let compatible: Vec<&ModrinthVersion> = dep_versions.iter()
-                                                         .filter(|dep_v| target_game_versions_for_dep.iter().any(|target_gv| dep_v.game_versions.contains(target_gv)))
-                                                         .collect();
-                                                     best_dep_version = compatible.iter().copied()
-                                                         .filter(|v| v.date_published.as_str() <= parent_date)
-                                                         .max_by(|a, b| a.date_published.cmp(&b.date_published))
-                                                         .or_else(|| compatible.iter().copied().min_by(|a, b| a.date_published.cmp(&b.date_published)));
-
-                                                     // Attempt 2: no game-version match -> newest contemporaneous-or-older for the loader,
-                                                     // else the overall newest.
-                                                     if best_dep_version.is_none() {
-                                                         warn!("Could not find dependency version matching target game versions {:?} for project '{}'. Falling back to loader-compatible version near parent date '{}'.", target_game_versions_for_dep, dep_project_id, parent_date);
-                                                         best_dep_version = dep_versions.iter()
-                                                             .filter(|v| v.date_published.as_str() <= parent_date)
-                                                             .max_by(|a, b| a.date_published.cmp(&b.date_published))
-                                                             .or_else(|| dep_versions.iter().max_by(|a, b| a.date_published.cmp(&b.date_published)));
-                                                     }
-                                                 }
-
-                                                 if let Some(selected_dep_version) = best_dep_version {
-                                                     info!("Selected version '{}' ({}) for dependency '{}'", selected_dep_version.name, selected_dep_version.id, dep_project_id);
-                                                     
-                                                     if let Some(primary_file) = selected_dep_version.files.iter().find(|f| f.primary) {
-                                                         match self.add_modrinth_mod_internal(
-                                                             profile_id,
-                                                             selected_dep_version.project_id.clone(),
-                                                             selected_dep_version.id.clone(),
-                                                             primary_file.filename.clone(),
-                                                             primary_file.url.clone(),
-                                                             primary_file.hashes.sha1.clone(),
-                                                             Some(selected_dep_version.name.clone()),
-                                                             Some(selected_dep_version.version_number.clone()),
-                                                             Some(selected_dep_version.loaders.clone()),
-                                                             Some(selected_dep_version.game_versions.clone()),
-                                                             true,
-                                                             visited_mods_clone.clone(),
-                                                         ).await {
-                                                             Ok(_) => info!("Successfully processed dependency '{}'", dep_project_id),
-                                                             Err(e) => error!("Failed processing dependency '{}': {}", dep_project_id, e),
-                                                         }
-                                                     } else {
-                                                          error!("Could not find primary file for dependency version {} ({})", selected_dep_version.name, selected_dep_version.id);
-                                                     }
-                                                 } else {
-                                                     warn!("Could not find a compatible version for dependency project '{}' matching loader '{}' and game version '{}'. Dependency may be missing.", dep_project_id, profile_loader_str, profile_game_version);
-                                                 }
-                                             },
-                                             Err(e) => error!("Failed to fetch versions for dependency project '{}': {}", dep_project_id, e),
-                                         }
-                                    } else {
-                                        if let Some(dep_version_id_only) = dependency.version_id {
-                                            warn!("Dependency has only version_id ('{}'). Attempting to fetch details directly.", dep_version_id_only);
-                                            match modrinth::get_version_details(
-                                                dep_version_id_only.clone(),
-                                            )
-                                            .await
-                                            {
-                                                Ok(dep_version_details) => {
-                                                    info!("Successfully fetched details for version '{}': Project='{}'", dep_version_id_only, dep_version_details.project_id);
-                                                    if let Some(primary_file) = dep_version_details
-                                                        .files
-                                                        .iter()
-                                                        .find(|f| f.primary)
-                                                    {
-                                                        match self.add_modrinth_mod_internal(
-                                                             profile_id,
-                                                             dep_version_details.project_id.clone(),
-                                                             dep_version_details.id.clone(),
-                                                             primary_file.filename.clone(),
-                                                             primary_file.url.clone(),
-                                                             primary_file.hashes.sha1.clone(),
-                                                             Some(dep_version_details.name.clone()),
-                                                             Some(dep_version_details.version_number.clone()),
-                                                             Some(dep_version_details.loaders.clone()),
-                                                             Some(dep_version_details.game_versions.clone()),
-                                                             true,
-                                                             visited_mods_clone.clone(),
-                                                         ).await {
-                                                             Ok(_) => info!("Successfully processed dependency by version_id '{}'", dep_version_id_only),
-                                                             Err(e) => error!("Failed processing dependency by version_id '{}': {}", dep_version_id_only, e),
-                                                         }
-                                                    } else {
-                                                        error!("Could not find primary file for dependency version fetched by ID '{}'", dep_version_id_only);
-                                                    }
-                                                }
-                                                Err(e) => {
-                                                    error!("Failed to fetch details for dependency version_id '{}': {}. Cannot add dependency.", dep_version_id_only, e);
-                                                }
-                                            }
-                                        } else {
-                                            error!("Required dependency is missing project_id and version_id. Cannot resolve. File: {:?}", dependency.file_name);
-                                        }
-                                    }
-                                } else {
-                                    // Optional/Incompatible/Embedded dependencies are ignored for now
-                                    // info!("Ignoring non-required dependency type: {:?}", dependency.dependency_type);
-                                }
-                            }
-                        } else {
-                            warn!("Could not find details for version ID '{}' of project '{}' on Modrinth after fetching versions.", version_id, project_id);
-                        }
-                    }
-                    Err(e) => {
-                        error!(
-                            "Failed to fetch versions for project '{}' to resolve dependencies: {}",
-                            project_id, e
-                        );
-                    }
-                }
-            } else {
-                info!(
-                    "Skipping dependency check for {} ({}) as requested.",
-                    display_name_log, version_log
-                );
-            }
-
-            Ok(())
-        })
-    }
-
     // Public wrapper function to add a mod (supports both Modrinth and CurseForge)
     pub async fn add_mod_from_payload(
         &self,
@@ -1452,6 +1354,7 @@ impl ProfileManager {
         use crate::integrations::unified_mod::ModPlatform;
 
         let display_name_log = payload.content_name.as_deref().unwrap_or(&payload.project_id);
+        require_playable_file(display_name_log, &payload.file_name)?;
         let platform_name = match payload.source {
             ModPlatform::Modrinth => "Modrinth",
             ModPlatform::CurseForge => "CurseForge",
@@ -1466,9 +1369,9 @@ impl ProfileManager {
         {
             let mut profiles = self.profiles.write().await;
             if let Some(profile) = profiles.get_mut(&payload.profile_id) {
-                    let force_include_versions = match &payload.game_versions {
-                        Some(list) if !list.contains(&profile.game_version) => {
-                            vec![profile.game_version.clone()]
+                let force_include_versions = match &payload.game_versions {
+                    Some(list) if !list.contains(&profile.game_version) => {
+                        vec![profile.game_version.clone()]
                     }
                     _ => Vec::new(),
                 };
@@ -1527,7 +1430,7 @@ impl ProfileManager {
         display_name_log: &str,
         platform_name: &str,
     ) -> Result<()> {
-        use crate::integrations::unified_mod::{ModPlatform, UnifiedVersion};
+        use crate::integrations::unified_mod::ModPlatform;
 
         info!(
             "Installing dependencies for {} mod {} (version: {})",
@@ -1600,91 +1503,8 @@ impl ProfileManager {
             display_name_log
         );
 
-        self.install_missing_dependencies(
-            payload.profile_id,
-            &version.dependencies,
-            &payload.source,
-            &version.date_published,
-        )
-        .await
-    }
-
-    // Public wrapper function to add a Modrinth mod and its dependencies
-    pub async fn add_modrinth_mod(
-        &self,
-        profile_id: Uuid,
-        project_id: String,
-        version_id: String,
-        file_name: String,
-        download_url: String,
-        file_hash_sha1: Option<String>,
-        // Optional details for better Mod struct population
-        mod_name: Option<String>,
-        version_number: Option<String>,
-        loaders: Option<Vec<String>>,
-        game_versions: Option<Vec<String>>,
-        add_dependencies: bool, // Allow caller to decide
-    ) -> Result<()> {
-           // Always use the same behavior for all profiles (add to profile mods + optional deps)
-           // if profile.is_standard_version {
-           //     let mods_dir = self.get_profile_mods_path(&profile)?;
-           //     tokio::fs::create_dir_all(&mods_dir).await?;
-           //
-           //     let target_path = mods_dir.join(&file_name);
-           //     let tmp_path = target_path.with_extension("jar.nrc_tmp");
-           //
-           //     let mut config = crate::utils::download_utils::DownloadConfig::new().with_streaming(true);
-           //     if let Some(sha1) = &file_hash_sha1 { config = config.with_sha1(sha1); }
-           //     crate::utils::download_utils::DownloadUtils::download_file(
-           //         &download_url,
-           //         &tmp_path,
-           //         config,
-           //     ).await?;
-           //     // Atomic move
-           //     tokio::fs::rename(&tmp_path, &target_path).await?;
-           //
-           //     // Optionally install required dependencies if requested
-           //     if add_dependencies {
-           //         // Fetch version details to read dependencies
-           //         if let Ok(ver_details) = modrinth::get_version_details(version_id.clone()).await {
-           //             for dep in ver_details.dependencies.iter().filter(|d| d.dependency_type == ModrinthDependencyType::Required) {
-           //                 if let Some(dep_project_id) = &dep.project_id {
-           //                     // Find a compatible version by loader/profile game version
-           //                     if let Ok(dep_versions) = modrinth::get_mod_versions(dep_project_id.clone(), Some(vec![profile.loader.as_str().to_string()]), Some(vec![profile.game_version.clone()])).await {
-           //                         if let Some(best) = dep_versions.iter().max_by_key(|v| &v.date_published) {
-           //                             if let Some(primary) = best.files.iter().find(|f| f.primary) {
-           //                                 let dep_tmp = mods_dir.join(&primary.filename).with_extension("jar.nrc_tmp");
-           //                                 let dep_target = mods_dir.join(&primary.filename);
-           //                                 let mut cfg = crate::utils::download_utils::DownloadConfig::new().with_streaming(true);
-           //                                 if let Some(s) = &primary.hashes.sha1 { cfg = cfg.with_sha1(s); }
-           //                                 let _ = crate::utils::download_utils::DownloadUtils::download_file(&primary.url, &dep_tmp, cfg).await;
-           //                                 let _ = tokio::fs::rename(&dep_tmp, &dep_target).await;
-           //                             }
-           //                         }
-           //                     }
-           //                 }
-           //             }
-           //         }
-           //     }
-           //     Ok(())
-           // } else {
-               // Use the same behavior for all profiles (add to profile mods + optional deps)
-               self.add_modrinth_mod_internal(
-                   profile_id,
-                   project_id,
-                   version_id,
-                   file_name,
-                   download_url,
-                   file_hash_sha1,
-                   mod_name,
-                   version_number,
-                   loaders,
-                   game_versions,
-                   add_dependencies,
-                   HashSet::new(),
-               )
-               .await
-           // }
+        self.install_missing_dependencies(payload.profile_id, &[&version])
+            .await
     }
 
     // Set the enabled status of a specific mod within a profile
@@ -1921,15 +1741,16 @@ impl ProfileManager {
         &self,
         profile_id: Uuid,
         entries: &[(NoriskModIdentifier, bool)],
-    ) -> Result<usize> {
+    ) -> Result<Vec<(NoriskModIdentifier, bool)>> {
         if entries.is_empty() {
-            return Ok(0);
+            return Ok(Vec::new());
         }
 
+        let entries = Self::with_dependent_norisk_mods(entries).await?;
         let (applied, persistable) = self
             .edit_mods(profile_id, |profile| {
                 let mut applied = Vec::new();
-                for (identifier, enabled) in entries {
+                for (identifier, enabled) in &entries {
                     let touched = if *enabled {
                         profile.disabled_norisk_mods_detailed.remove(identifier)
                     } else {
@@ -1951,7 +1772,30 @@ impl ProfileManager {
                 .await?;
             self.forget_persisted(profile_id).await;
         }
-        Ok(applied.len())
+        Ok(applied)
+    }
+
+    async fn with_dependent_norisk_mods(
+        entries: &[(NoriskModIdentifier, bool)],
+    ) -> Result<Vec<(NoriskModIdentifier, bool)>> {
+        let config = crate::state::State::get().await?.norisk_pack_manager.get_config().await;
+        let mut packs: HashMap<String, NoriskPackDefinition> = HashMap::new();
+        for (identifier, _) in entries {
+            if let Ok(pack) = config.get_resolved_pack_definition(&identifier.pack_id) {
+                packs.insert(identifier.pack_id.clone(), pack);
+            }
+        }
+        Ok(with_following_modules(entries, |module| {
+            packs.get(&module.pack_id).is_some_and(|pack| {
+                pack.mods.iter().any(|entry| {
+                    entry.id == module.mod_id
+                        && entry
+                            .compatibility
+                            .get(&module.game_version)
+                            .is_some_and(|loaders| loaders.contains_key(module.loader.as_str()))
+                })
+            })
+        }))
     }
 
     pub async fn set_mod_enabled(
@@ -2105,287 +1949,6 @@ impl ProfileManager {
             "Switched mod {} to unified version {} ({:?}) in profile {}",
             mod_id, new_version.version_number, new_version.source, profile_id
         );
-        Ok(())
-    }
-
-    pub async fn update_profile_modrinth_mod_version(
-        &self,
-        profile_id: Uuid,
-        mod_id: Uuid,
-        new_version_details: &ModrinthVersion,
-    ) -> Result<()> {
-        info!(
-            "Attempting to update Modrinth mod instance {} in profile {} to version '{}' ({})",
-            mod_id, profile_id, new_version_details.name, new_version_details.id
-        );
-
-        let mut profiles = self.profiles.write().await;
-
-        let profile = profiles.get_mut(&profile_id).ok_or_else(|| {
-            error!(
-                "Profile {} not found during mod update attempt.",
-                profile_id
-            );
-            AppError::ProfileNotFound(profile_id)
-        })?;
-
-        let profile_mc_version = profile.game_version.clone();
-
-        info!(
-            "Checking required dependencies for new version {}...",
-            new_version_details.id
-        );
-        let existing_project_ids: HashSet<String> = profile
-            .mods
-            .iter()
-            .filter_map(|m| match &m.source {
-                ModSource::Modrinth { project_id, .. } => Some(project_id.clone()),
-                _ => None,
-            })
-            .collect();
-
-        // Track missing dependencies to install them later
-        let mut missing_deps = Vec::new();
-
-        for dependency in &new_version_details.dependencies {
-            if dependency.dependency_type == ModrinthDependencyType::Required {
-                if let Some(dep_project_id) = &dependency.project_id {
-                    if !existing_project_ids.contains(dep_project_id) {
-                        info!(
-                            "Required dependency project '{}' is missing in profile {}. Will install it automatically.",
-                            dep_project_id, profile_id
-                        );
-                        missing_deps.push((dep_project_id.clone(), dependency.version_id.clone()));
-                    } else {
-                        info!(
-                            "Required dependency project '{}' found in profile.",
-                            dep_project_id
-                        );
-                    }
-                } else {
-                    warn!(
-                        "Required dependency found without a project_id in version {}: {:?}",
-                        new_version_details.id, dependency
-                    );
-                }
-            }
-        }
-
-        // Now update the mod
-        let mod_to_update_index = profile.mods.iter().position(|m| m.id == mod_id);
-
-        if let Some(index) = mod_to_update_index {
-            let mod_to_update = &mut profile.mods[index];
-
-            if let ModSource::Modrinth {
-                project_id: old_project_id,
-                ..
-            } = &mod_to_update.source
-            {
-                if old_project_id != &new_version_details.project_id {
-                    error!(
-                        "Project ID mismatch when updating mod {}! Expected '{}', got '{}'. Aborting update.",
-                         mod_id, old_project_id, new_version_details.project_id
-                    );
-                    return Err(AppError::Other(format!(
-                        "Project ID mismatch for mod {}",
-                        mod_id
-                    )));
-                }
-
-                match new_version_details.files.iter().find(|f| f.primary) {
-                    Some(primary_file) => {
-                        info!(
-                            "Updating mod instance {} from version {} to {} using file '{}'",
-                            mod_id,
-                            mod_to_update.version.as_deref().unwrap_or("?"),
-                            new_version_details.version_number,
-                            primary_file.filename
-                        );
-
-                        mod_to_update.source = ModSource::Modrinth {
-                            project_id: new_version_details.project_id.clone(),
-                            version_id: new_version_details.id.clone(),
-                            file_name: primary_file.filename.clone(),
-                            download_url: primary_file.url.clone(),
-                            file_hash_sha1: primary_file.hashes.sha1.clone(),
-                        };
-
-                        mod_to_update.version = Some(new_version_details.version_number.clone());
-                        mod_to_update.game_versions =
-                            Some(new_version_details.game_versions.clone());
-                        if !new_version_details
-                            .game_versions
-                            .contains(&profile_mc_version)
-                            && !mod_to_update
-                                .force_include_versions
-                                .contains(&profile_mc_version)
-                        {
-                            mod_to_update
-                                .force_include_versions
-                                .push(profile_mc_version.clone());
-                        }
-                        mod_to_update.set_loader_names(&new_version_details.loaders);
-
-                        info!("Mod instance {} updated successfully in memory.", mod_id);
-                    }
-                    None => {
-                        error!(
-                            "No primary file found for Modrinth version {} (ID: {})",
-                            new_version_details.name, new_version_details.id
-                        );
-                        return Err(AppError::ModrinthPrimaryFileNotFound {
-                            version_id: new_version_details.id.clone(),
-                        });
-                    }
-                }
-            } else {
-                error!(
-                    "Mod instance {} in profile {} is not a Modrinth mod.",
-                    mod_id, profile_id
-                );
-                return Err(AppError::Other(format!(
-                    "Mod {} is not a Modrinth mod",
-                    mod_id
-                )));
-            }
-        } else {
-            error!(
-                "Mod instance with ID {} not found in profile {} during update.",
-                mod_id, profile_id
-            );
-            return Err(AppError::ModNotFoundInProfile { profile_id, mod_id });
-        }
-
-        // Save changes to the profile first
-        drop(profiles);
-        self.save_mods(profile_id, &[mod_id]).await?;
-        info!(
-            "Profile {} saved after updating mod {}.",
-            profile_id, mod_id
-        );
-
-        // Now install any missing dependencies
-        let mut installed_deps = 0;
-        let mut failed_deps = 0;
-
-        for (dep_project_id, dep_version_id_opt) in missing_deps {
-            info!("Installing missing dependency: {}", dep_project_id);
-
-            // Get the profile's game version and loader for compatibility check
-            let profile = self.get_profile(profile_id).await?;
-            let profile_loader = profile.loader.as_str().to_string();
-
-            // First, try to find the specific version if one was specified
-            if let Some(version_id) = dep_version_id_opt {
-                match modrinth::get_version_details(version_id.clone()).await {
-                    Ok(dep_version) => {
-                        if let Some(primary_file) = dep_version.files.iter().find(|f| f.primary) {
-                            match self
-                                .add_modrinth_mod(
-                                    profile_id,
-                                    dep_version.project_id.clone(),
-                                    dep_version.id.clone(),
-                                    primary_file.filename.clone(),
-                                    primary_file.url.clone(),
-                                    primary_file.hashes.sha1.clone(),
-                                    Some(dep_version.name.clone()),
-                                    Some(dep_version.version_number.clone()),
-                                    Some(dep_version.loaders.clone()),
-                                    Some(dep_version.game_versions.clone()),
-                                    false, // don't recursively add dependencies here
-                                )
-                                .await
-                            {
-                                Ok(_) => {
-                                    info!("Successfully added dependency: {}", dep_project_id);
-                                    installed_deps += 1;
-                                }
-                                Err(e) => {
-                                    error!("Failed to add dependency {}: {}", dep_project_id, e);
-                                    failed_deps += 1;
-                                }
-                            }
-                            continue;
-                        }
-                    }
-                    Err(e) => {
-                        warn!("Failed to fetch version details for dependency {} ({}): {}. Trying to find compatible version.", 
-                            dep_project_id, version_id, e);
-                    }
-                }
-            }
-
-            // If specific version not found or no version specified, find compatible version
-            match modrinth::get_mod_versions(
-                dep_project_id.clone(),
-                Some(vec![profile_loader.clone()]),
-                Some(vec![profile.game_version.clone()]),
-            )
-            .await
-            {
-                Ok(versions) => {
-                    // no pin -> newest dep published at-or-before the parent's date, not the absolute
-                    // newest (else switching Iris to an old version pulls a brand-new, incompatible Sodium)
-                    let parent_date = new_version_details.date_published.as_str();
-                    let best_version = versions.iter()
-                        .filter(|v| v.date_published.as_str() <= parent_date)
-                        .max_by(|a, b| a.date_published.cmp(&b.date_published))
-                        .or_else(|| versions.iter().max_by(|a, b| a.date_published.cmp(&b.date_published)));
-                    if let Some(best_version) = best_version {
-                        if let Some(primary_file) = best_version.files.iter().find(|f| f.primary) {
-                            match self
-                                .add_modrinth_mod(
-                                    profile_id,
-                                    best_version.project_id.clone(),
-                                    best_version.id.clone(),
-                                    primary_file.filename.clone(),
-                                    primary_file.url.clone(),
-                                    primary_file.hashes.sha1.clone(),
-                                    Some(best_version.name.clone()),
-                                    Some(best_version.version_number.clone()),
-                                    Some(best_version.loaders.clone()),
-                                    Some(best_version.game_versions.clone()),
-                                    false, // don't recursively add dependencies here
-                                )
-                                .await
-                            {
-                                Ok(_) => {
-                                    info!("Successfully added dependency: {}", dep_project_id);
-                                    installed_deps += 1;
-                                }
-                                Err(e) => {
-                                    error!("Failed to add dependency {}: {}", dep_project_id, e);
-                                    failed_deps += 1;
-                                }
-                            }
-                        } else {
-                            error!("No primary file found for dependency version");
-                            failed_deps += 1;
-                        }
-                    } else {
-                        error!(
-                            "No compatible version found for dependency {}",
-                            dep_project_id
-                        );
-                        failed_deps += 1;
-                    }
-                }
-                Err(e) => {
-                    error!(
-                        "Failed to fetch versions for dependency {}: {}",
-                        dep_project_id, e
-                    );
-                    failed_deps += 1;
-                }
-            }
-        }
-
-        info!(
-            "Dependency installation complete: {} installed, {} failed",
-            installed_deps, failed_deps
-        );
-
         Ok(())
     }
 
@@ -2723,106 +2286,6 @@ impl ProfileManager {
         Ok(custom_mods)
     }
 
-    #[deprecated(
-        note = "custom_mods/ is legacy; new local/imported mods live in the flat mods/ folder. Retained for back-compat toggling of existing custom_mods/ entries."
-    )]
-    #[allow(deprecated)]
-    pub async fn set_custom_mod_enabled(
-        &self,
-        profile_id: Uuid,
-        filename: String,
-        set_enabled: bool,
-    ) -> Result<()> {
-        // Changed return type to Result<()>
-        let custom_mods_path = self.get_profile_custom_mods_path(profile_id).await?;
-
-        // Ensure the filename itself doesn't end with .disabled - we expect the base name.
-        if filename.ends_with(".disabled") {
-            log::warn!("set_custom_mod_enabled called with filename ending in .disabled: '{}'. Please provide the base filename.", filename);
-            return Err(AppError::Other(format!(
-                "Invalid filename provided to set_custom_mod_enabled: {}",
-                filename
-            )));
-        }
-
-        let enabled_path = custom_mods_path.join(&filename);
-        let disabled_filename = format!("{}.disabled", filename);
-        let disabled_path = custom_mods_path.join(&disabled_filename);
-
-        let current_enabled = enabled_path.exists();
-        let currently_exists_as_disabled = disabled_path.exists();
-
-        if !current_enabled && !currently_exists_as_disabled {
-            // Neither file exists
-            log::error!(
-                "Could not find custom mod file '{}' or '{}' in {:?}",
-                filename,
-                disabled_filename,
-                custom_mods_path
-            );
-            return Err(AppError::Other(format!(
-                "Custom mod file not found: {} in {:?}",
-                filename, custom_mods_path
-            )));
-        }
-
-        // Check if the state is already the desired one
-        if current_enabled == set_enabled {
-            log::info!(
-                "Custom mod '{}' is already {}. No action needed.",
-                filename,
-                if set_enabled { "enabled" } else { "disabled" }
-            );
-            return Ok(());
-        }
-
-        // Perform the rename if the state needs changing
-        if set_enabled {
-            // --> Enable it: Rename file.disabled to file
-            log::info!(
-                "Enabling custom mod: Renaming {:?} to {:?}",
-                disabled_path,
-                enabled_path
-            );
-            tokio::fs::rename(&disabled_path, &enabled_path)
-                .await
-                .map_err(|e| {
-                    log::error!(
-                        "Failed to rename custom mod {:?} to {:?}: {}",
-                        disabled_path,
-                        enabled_path,
-                        e
-                    );
-                    AppError::Io(e)
-                })?;
-        } else {
-            // --> Disable it: Rename file to file.disabled
-            log::info!(
-                "Disabling custom mod: Renaming {:?} to {:?}",
-                enabled_path,
-                disabled_path
-            );
-            tokio::fs::rename(&enabled_path, &disabled_path)
-                .await
-                .map_err(|e| {
-                    log::error!(
-                        "Failed to rename custom mod {:?} to {:?}: {}",
-                        enabled_path,
-                        disabled_path,
-                        e
-                    );
-                    AppError::Io(e)
-                })?;
-        }
-
-        log::info!(
-            "Successfully set custom mod '{}' state to: {}",
-            filename,
-            if set_enabled { "enabled" } else { "disabled" }
-        );
-        Ok(())
-    }
-
     /// Imports local .jar files selected by the user into the specified profile.
     /// It tries to identify mods via Modrinth hash lookup and adds them as Modrinth mods.
     /// If a mod is not found on Modrinth or an error occurs during lookup,
@@ -2913,8 +2376,11 @@ impl ProfileManager {
                     versions_map.len(),
                     profile_id
                 );
-                for (hash, src_path_buf) in path_map {
-                    // Iterate through the originally collected paths/hashes
+                let mut files: Vec<_> = path_map.into_iter().collect();
+                files.sort_by_cached_key(|(hash, _)| {
+                    versions_map.get(hash).map(|version| version.date_published.clone())
+                });
+                for (hash, src_path_buf) in files {
                     if let Some(modrinth_version) = versions_map.get(&hash) {
                         // Found on Modrinth
                         log::debug!(
@@ -2926,22 +2392,12 @@ impl ProfileManager {
                         if let Some(primary_file) =
                             modrinth_version.files.iter().find(|f| f.primary)
                         {
-                            match self
-                                .add_modrinth_mod(
-                                    // Use self
-                                    profile_id,
-                                    modrinth_version.project_id.clone(),
-                                    modrinth_version.id.clone(),
-                                    primary_file.filename.clone(),
-                                    primary_file.url.clone(),
-                                    primary_file.hashes.sha1.clone(),
-                                    Some(modrinth_version.name.clone()),
-                                    Some(modrinth_version.version_number.clone()),
-                                    Some(modrinth_version.loaders.clone()),
-                                    Some(modrinth_version.game_versions.clone()),
-                                    false, // add_dependencies = true
-                                )
-                                .await
+                            let payload = InstallContentPayload::for_modrinth_mod(
+                                profile_id,
+                                modrinth_version,
+                                primary_file,
+                            );
+                            match self.add_mod_from_payload(&payload, false).await
                             {
                                 Ok(_) => {
                                     info!(
@@ -3024,7 +2480,7 @@ impl ProfileManager {
         let mut current = source.to_path_buf();
 
         for attempt in 0..2 {
-            let raw = fs::read_to_string(&current).await?;
+            let raw = read_file_content_lossy(&current).await?;
             if serde_json::from_str::<Vec<serde_json::Value>>(&raw).is_ok() {
                 return Ok(raw);
             }
@@ -3180,9 +2636,6 @@ impl ProfileManager {
             }
         };
 
-        let launcher_config = state.config_manager.get_config().await;
-        let dismissed_standard_profile_ids: std::collections::HashSet<Uuid> =
-            launcher_config.dismissed_standard_profile_ids.iter().copied().collect();
         let standard_profiles = state.norisk_version_manager.get_config().await.profiles;
         info!("ProfileManager: Found {} standard profiles to sync", standard_profiles.len());
 
@@ -3217,14 +2670,6 @@ impl ProfileManager {
         let mut copies_updated = 0;
 
         for standard_profile in standard_profiles {
-            if dismissed_standard_profile_ids.contains(&standard_profile.id) {
-                info!(
-                    "ProfileManager: Skipping dismissed standard profile '{}'",
-                    standard_profile.name
-                );
-                continue;
-            }
-
             match standard_profile_sync_action(standard_profile.id, &existing_copies_by_source_id, &removed) {
                 StandardProfileSync::Skip => {
                     info!("ProfileManager: Skipping standard profile '{}', the user removed it", standard_profile.name);
@@ -3456,6 +2901,7 @@ impl ProfileManager {
 
         let mut applied = Vec::new();
         let mut touched: Vec<Uuid> = Vec::new();
+        let mut enabled_updates: Vec<&UnifiedVersion> = Vec::new();
         {
             let mut profiles = self.profiles.write().await;
             let profile = profiles
@@ -3483,6 +2929,9 @@ impl ProfileManager {
                     Ok(()) => {
                         touched.push(profile.mods[index].id);
                         applied.push(slot);
+                        if profile.mods[index].enabled {
+                            enabled_updates.push(&payload.new_version_details);
+                        }
                     }
                     Err(e) => error!(
                         "Bulk update failed for '{}': {}",
@@ -3504,24 +2953,8 @@ impl ProfileManager {
             profile_id
         );
 
-        let mut seen = std::collections::HashSet::new();
-        for slot in &applied {
-            let payload = payloads[*slot];
-            if payload.new_version_details.dependencies.is_empty() {
-                continue;
-            }
-            if let Err(e) = self
-                .install_missing_dependencies_seen(
-                    profile_id,
-                    &payload.new_version_details.dependencies,
-                    &payload.new_version_details.source,
-                    &payload.new_version_details.date_published,
-                    &mut seen,
-                )
-                .await
-            {
-                error!("Bulk update could not install dependencies: {}", e);
-            }
+        if let Err(e) = self.install_missing_dependencies(profile_id, &enabled_updates).await {
+            error!("Bulk update could not install dependencies: {}", e);
         }
 
         Ok(applied)
@@ -3556,6 +2989,7 @@ impl ProfileManager {
         let mod_to_update_index = find_mod_for_version_switch(&profile.mods, current_item);
 
         let touched;
+        let is_enabled;
         if let Some(index) = mod_to_update_index {
             apply_unified_version_to_mod(
                 &mut profile.mods[index],
@@ -3563,6 +2997,7 @@ impl ProfileManager {
                 &profile_mc_version,
             )?;
             touched = profile.mods[index].id;
+            is_enabled = profile.mods[index].enabled;
             info!("Successfully updated mod {} in profile {}", touched, profile_id);
         } else {
             error!(
@@ -3585,15 +3020,12 @@ impl ProfileManager {
             profile_id
         );
 
-        // Install missing dependencies if any
-        if !payload.new_version_details.dependencies.is_empty() {
+        if is_enabled && !payload.new_version_details.dependencies.is_empty() {
             info!("Processing {} dependencies for updated mod", payload.new_version_details.dependencies.len());
-            if let Err(e) = self.install_missing_dependencies(
-                profile_id,
-                &payload.new_version_details.dependencies,
-                &payload.new_version_details.source,
-                &payload.new_version_details.date_published,
-            ).await {
+            if let Err(e) = self
+                .install_missing_dependencies(profile_id, &[&payload.new_version_details])
+                .await
+            {
                 error!("Failed to install dependencies: {}", e);
                 // Don't fail the entire operation if dependency installation fails
             }
@@ -3602,44 +3034,13 @@ impl ProfileManager {
         Ok(())
     }
 
-    /// Checks if a dependency mod is already installed in the profile
-    fn installed_dependency(
-        &self,
-        profile: &Profile,
-        dependency_project_id: &str,
-    ) -> Option<(Uuid, bool)> {
-        find_mod_by_project_id(&profile.mods, dependency_project_id)
-            .map(|idx| (profile.mods[idx].id, profile.mods[idx].enabled))
-    }
-
     async fn install_missing_dependencies(
         &self,
         profile_id: Uuid,
-        dependencies: &[crate::integrations::unified_mod::UnifiedDependency],
-        platform: &crate::integrations::unified_mod::ModPlatform,
-        parent_date: &str,
-    ) -> Result<()> {
-        let mut seen = std::collections::HashSet::new();
-        self.install_missing_dependencies_seen(
-            profile_id,
-            dependencies,
-            platform,
-            parent_date,
-            &mut seen,
-        )
-        .await
-    }
-
-    async fn install_missing_dependencies_seen(
-        &self,
-        profile_id: Uuid,
-        dependencies: &[crate::integrations::unified_mod::UnifiedDependency],
-        platform: &crate::integrations::unified_mod::ModPlatform,
-        parent_date: &str,
-        seen: &mut std::collections::HashSet<String>,
+        parents: &[&UnifiedVersion],
     ) -> Result<()> {
         use crate::integrations::mod_dependencies::{
-            resolve_required_dependencies_seen, DependencyTarget,
+            resolve_required_dependencies_seen, DependencyTarget, DEPENDENCY_DEPTH,
         };
 
         let profile = self.get_profile(profile_id).await?;
@@ -3648,21 +3049,46 @@ impl ProfileManager {
             game_version: profile.game_version.clone(),
         };
 
-        let resolved = resolve_required_dependencies_seen(
-            platform,
-            dependencies,
-            parent_date,
-            &target,
-            crate::integrations::mod_dependencies::DEPENDENCY_DEPTH,
-            seen,
-        )
-        .await;
+        let mut seen = HashSet::new();
+        let mut resolved = Vec::new();
+        for parent in parents {
+            resolved.extend(
+                resolve_required_dependencies_seen(
+                    &parent.source,
+                    &parent.dependencies,
+                    &parent.date_published,
+                    &target,
+                    DEPENDENCY_DEPTH,
+                    &mut seen,
+                )
+                .await,
+            );
+        }
+
+        let mut requiring: Vec<UnifiedVersion> =
+            parents.iter().map(|parent| (*parent).clone()).collect();
+        let mut present: Vec<UnifiedVersion> = Vec::new();
 
         for dependency in resolved {
-            if let Some((existing_id, enabled)) =
-                self.installed_dependency(&profile, &dependency.project_id)
-            {
-                if enabled {
+            if let Some(existing) = installed_dependency(&profile, &dependency.project_id) {
+                if !existing.targets_game_version(&profile.game_version) {
+                    info!(
+                        "Dependency {} is installed for another Minecraft version, changing it to {}",
+                        dependency.project_id, dependency.version.version_number
+                    );
+                    match self
+                        .replace_with_fitting_version(profile_id, existing.id, &dependency.version)
+                        .await
+                    {
+                        Ok(()) => requiring.push(dependency.version),
+                        Err(e) => error!(
+                            "Failed to change dependency '{}': {}",
+                            dependency.project_id, e
+                        ),
+                    }
+                    continue;
+                }
+                if existing.enabled {
                     info!(
                         "Dependency {} already installed, skipping",
                         dependency.project_id
@@ -3672,13 +3098,14 @@ impl ProfileManager {
                         "Dependency {} is installed but disabled, re-enabling instead of adding a second copy",
                         dependency.project_id
                     );
-                    if let Err(e) = self.set_mod_enabled(profile_id, existing_id, true).await {
+                    if let Err(e) = self.set_mod_enabled(profile_id, existing.id, true).await {
                         error!(
                             "Failed to re-enable dependency '{}': {}",
                             dependency.project_id, e
                         );
                     }
                 }
+                present.push(dependency.version);
                 continue;
             }
 
@@ -3704,14 +3131,17 @@ impl ProfileManager {
                 content_type: crate::utils::profile_utils::ContentType::Mod,
                 loaders: Some(version.loaders.clone()),
                 game_versions: Some(version.game_versions.clone()),
-                source: platform.clone(),
+                source: version.source.clone(),
             };
 
             match Box::pin(self.add_mod_from_payload(&dep_payload, false)).await {
-                Ok(_) => info!(
-                    "Successfully installed dependency '{}'",
-                    dependency.project_id
-                ),
+                Ok(_) => {
+                    info!(
+                        "Successfully installed dependency '{}'",
+                        dependency.project_id
+                    );
+                    requiring.push(dependency.version);
+                }
                 Err(e) => error!(
                     "Failed to install dependency '{}': {}",
                     dependency.project_id, e
@@ -3719,63 +3149,115 @@ impl ProfileManager {
             }
         }
 
+        self.update_outdated_dependencies(profile_id, &requiring, present)
+            .await
+    }
+
+    async fn replace_with_fitting_version(
+        &self,
+        profile_id: Uuid,
+        mod_id: Uuid,
+        version: &UnifiedVersion,
+    ) -> Result<()> {
+        self.update_mod_to_unified_version(profile_id, mod_id, version)
+            .await?;
+        self.set_mod_enabled(profile_id, mod_id, true).await
+    }
+
+    async fn update_outdated_dependencies(
+        &self,
+        profile_id: Uuid,
+        requiring: &[UnifiedVersion],
+        present: Vec<UnifiedVersion>,
+    ) -> Result<()> {
+        let profile = self.get_profile(profile_id).await?;
+        if !matches!(profile.loader, ModLoader::Fabric | ModLoader::Quilt) {
+            return Ok(());
+        }
+
+        let mut candidates: Vec<(&Mod, UnifiedVersion)> = present
+            .into_iter()
+            .filter_map(|version| {
+                let installed = installed_dependency(&profile, &version.project_id)?;
+                may_be_outdated(installed, &version).then_some((installed, version))
+            })
+            .collect();
+        if candidates.is_empty() {
+            return Ok(());
+        }
+
+        let mut manifests = Vec::new();
+        for version in requiring {
+            if candidates.iter().any(|(_, candidate)| requires(version, candidate)) {
+                manifests.extend(manifest_of_version(version).await);
+            }
+        }
+
+        let mut index = 0;
+        while index < candidates.len() {
+            let (installed, version) = &candidates[index];
+            let Some(current) = cached_manifest(installed).await else {
+                index += 1;
+                continue;
+            };
+            if !manifests.iter().any(|manifest| manifest.rejects(&current)) {
+                index += 1;
+                continue;
+            }
+
+            match manifest_of_version(version).await {
+                Some(update)
+                    if update.is_newer_than(&current)
+                        && !manifests.iter().any(|manifest| manifest.rejects(&update)) =>
+                {
+                    self.update_mod_to_unified_version(profile_id, installed.id, version)
+                        .await?;
+                    manifests.push(update);
+                    candidates.remove(index);
+                    index = 0;
+                }
+                _ => {
+                    warn!(
+                        "Installed version of dependency {} is not the required one, but {} does not fit either",
+                        version.project_id, version.version_number
+                    );
+                    index += 1;
+                }
+            }
+        }
+
         Ok(())
     }
+}
 
-    #[deprecated(
-        note = "custom_mods/ is legacy; new local/imported mods live in the flat mods/ folder. Retained for back-compat deletion of existing custom_mods/ entries."
-    )]
-    #[allow(deprecated)]
-    pub async fn delete_custom_mod_file(&self, profile_id: Uuid, filename: &str) -> Result<()> {
-        info!(
-            "Attempting to delete custom mod file '{}' for profile {}",
-            filename, profile_id
-        );
+fn may_be_outdated(installed: &Mod, version: &UnifiedVersion) -> bool {
+    let same_version = mod_platform_ids(&installed.source)
+        .is_some_and(|(_, _, version_id)| version_id == version.id);
+    let not_newer = installed.version.as_deref().is_some_and(|current| {
+        is_newer_version(&version.version_number, current) == Some(false)
+    });
+    installed.updates_enabled && !same_version && !not_newer
+}
 
-        // Note: Validation that filename doesn't end with .disabled should happen in the caller (command)
+fn requires(version: &UnifiedVersion, dependency: &UnifiedVersion) -> bool {
+    version
+        .dependencies
+        .iter()
+        .any(|entry| entry.project_id.as_deref() == Some(dependency.project_id.as_str()))
+}
 
-        let custom_mods_dir = self.get_profile_custom_mods_path(profile_id).await?;
+async fn manifest_of_version(version: &UnifiedVersion) -> Option<FabricManifest> {
+    let entry = mod_from_unified_version(version, version.name.clone())?;
+    cached_manifest(&entry).await
+}
 
-        let enabled_path = custom_mods_dir.join(filename); // filename is the base name
-        let disabled_filename = format!("{}.disabled", filename);
-        let disabled_path = custom_mods_dir.join(&disabled_filename);
-
-        let file_to_delete = if enabled_path.exists() {
-            Some(enabled_path)
-        } else if disabled_path.exists() {
-            Some(disabled_path)
-        } else {
-            None
-        };
-
-        if let Some(path_to_delete) = file_to_delete {
-            log::debug!("Deleting custom mod file at path: {:?}", path_to_delete);
-            fs::remove_file(&path_to_delete).await.map_err(|e| {
-                log::error!(
-                    "Failed to delete custom mod file {:?}: {}",
-                    path_to_delete,
-                    e
-                );
-                AppError::Io(e)
-            })?; // Propagate IO error
-            info!(
-                "Successfully deleted custom mod file corresponding to '{}' for profile {}.",
-                filename, profile_id
-            );
-            Ok(())
-        } else {
-            log::warn!(
-                "Custom mod file '{}' not found (neither enabled nor disabled) in profile {}.",
-                filename,
-                profile_id
-            );
-            // Return specific error indicating file not found
-            Err(AppError::Profile(format!(
-                "Custom mod {} in profile {}",
-                filename, profile_id
-            )))
-        }
-    }
+async fn cached_manifest(entry: &Mod) -> Option<FabricManifest> {
+    let jar = ModDownloadService::with_concurrency(1)
+        .cached_jar(entry)
+        .await
+        .inspect_err(|e| warn!("Could not load a mod to read its requirements: {}", e))
+        .ok()?;
+    FabricManifest::read(&jar).await
 }
 
 #[async_trait]
@@ -3946,8 +3428,10 @@ impl Default for ProfileSettings {
             resolution: None,
             fullscreen: false,
             extra_game_args: Vec::new(),
-            custom_jvm_args: None, // Standardmäßig keine benutzerdefinierten JVM-Args
+            use_custom_jvm_args: false,
+            jvm_args: String::new(),
             quick_play_path: None,
+            sandbox: Default::default(),
         }
     }
 }

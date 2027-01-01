@@ -31,6 +31,7 @@ export interface ClipEntry {
   createdAt: number;
   durationSeconds: number | null;
   game: string | null;
+  server: string | null;
   thumbnail: string | null;
   favourite: boolean;
 }
@@ -244,6 +245,7 @@ export interface ScreenInfo {
   width: number;
   height: number;
   primary: boolean;
+  label?: string;
 }
 
 export async function listScreens(): Promise<ScreenInfo[]> {

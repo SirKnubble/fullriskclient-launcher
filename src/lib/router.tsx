@@ -2,18 +2,45 @@ import { createHashRouter, Navigate } from "react-router-dom";
 import { App } from "../App";
 import { RouteErrorBoundary } from "../components/RouteErrorBoundary";
 import { PlayTab } from "../components/tabs/PlayTab";
-import ModrinthTabV2 from "../components/tabs/ModrinthTabV2";
-import { SkinsTab } from "../components/tabs/SkinsTab";
-import { StoreTab } from "../components/tabs/StoreTab";
-import { ServersTab } from "../components/tabs/ServersTab";
-import { ClipsPage } from "../components/tabs/ClipsPage";
-import { BrowseTabWrapper } from "../components/profiles/BrowseTabWrapper";
-import { ProfilesTabV2 } from "../components/tabs/ProfilesTabV2";
-import { ProfileDetailViewV2Wrapper } from "../components/profiles/ProfileDetailViewV2Wrapper";
+import { perAccount } from "../components/account/perAccount";
 // DISABLED: Advent Calendar (seasonal feature)
 // import { AdventCalendarTab } from "../components/advent-calendar/AdventCalendarTab";
-import { ModDetailPage } from "../components/mods/ModDetailPage";
-import { SyncPacksPage } from "../components/sync-packs/SyncPacksPage";
+
+const pages = {
+  profiles: async () => ({
+    Component: (await import("../components/tabs/ProfilesTabV2")).ProfilesTabV2,
+  }),
+  servers: async () => ({
+    Component: (await import("../components/tabs/ServersTab")).ServersTab,
+  }),
+  profileDetail: async () => ({
+    Component: (await import("../components/profiles/ProfileDetailViewV2Wrapper")).ProfileDetailViewV2Wrapper,
+  }),
+  syncPacks: async () => ({
+    Component: (await import("../components/sync-packs/SyncPacksPage")).SyncPacksPage,
+  }),
+  mods: async () => ({
+    Component: (await import("../components/tabs/ModrinthTabV2")).ModrinthTabV2,
+  }),
+  modDetail: async () => ({
+    Component: (await import("../components/mods/ModDetailPage")).ModDetailPage,
+  }),
+  skins: async () => ({
+    Component: perAccount((await import("../components/tabs/SkinsTab")).SkinsTab),
+  }),
+  capes: async () => ({
+    Component: perAccount((await import("../components/tabs/StoreTab")).StoreTab),
+  }),
+  clips: async () => ({
+    Component: (await import("../components/tabs/ClipsPage")).ClipsPage,
+  }),
+};
+
+export async function preloadPages() {
+  for (const load of Object.values(pages)) {
+    await load().catch((error) => console.warn("[Router] Could not preload a page:", error));
+  }
+}
 
 export const router = createHashRouter([
   {
@@ -31,51 +58,43 @@ export const router = createHashRouter([
       },
       {
         path: "profiles",
-        element: <ProfilesTabV2 />,
-      },
-      {
-        path: "profilesv2/:profileId",
-        element: <ProfileDetailViewV2Wrapper />,
-      },
-      {
-        path: "profiles/:profileId",
-        element: <ProfileDetailViewV2Wrapper />,
-      },
-      {
-        path: "profilesv2/:profileId/browse/:contentType",
-        element: <BrowseTabWrapper />,
-      },
-      {
-        path: "profiles/:profileId/browse/:contentType",
-        element: <BrowseTabWrapper />,
-      },
-      {
-        path: "sync-packs",
-        element: <SyncPacksPage />,
-      },
-      {
-        path: "mods",
-        element: <ModrinthTabV2 />,
-      },
-      {
-        path: "mods/:source/:projectId",
-        element: <ModDetailPage />,
-      },
-      {
-        path: "skins",
-        element: <SkinsTab />,
-      },
-      {
-        path: "capes",
-        element: <StoreTab />,
-      },
-      {
-        path: "clips",
-        element: <ClipsPage />,
+        lazy: pages.profiles,
       },
       {
         path: "servers",
-        element: <ServersTab />,
+        lazy: pages.servers,
+      },
+      {
+        path: "profilesv2/:profileId",
+        lazy: pages.profileDetail,
+      },
+      {
+        path: "profiles/:profileId",
+        lazy: pages.profileDetail,
+      },
+      {
+        path: "sync-packs",
+        lazy: pages.syncPacks,
+      },
+      {
+        path: "mods",
+        lazy: pages.mods,
+      },
+      {
+        path: "mods/:source/:projectId",
+        lazy: pages.modDetail,
+      },
+      {
+        path: "skins",
+        lazy: pages.skins,
+      },
+      {
+        path: "capes",
+        lazy: pages.capes,
+      },
+      {
+        path: "clips",
+        lazy: pages.clips,
       },
       // DISABLED: Advent Calendar (seasonal feature)
       // {
@@ -85,3 +104,4 @@ export const router = createHashRouter([
     ],
   },
 ]);
+

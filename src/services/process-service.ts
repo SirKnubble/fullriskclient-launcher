@@ -2,12 +2,13 @@ import { invoke } from "@tauri-apps/api/core";
 // Import the actual type with corrected path
 import type { ProcessMetadata, CrashlogDto } from "../types/processState";
 import type { CrashCheckResult } from "../types/crash-analysis";
+import type { LogLevel } from "../store/useProcessStore";
 import { getLauncherConfig } from "./launcher-config-service";
 import { hasPermission } from "./permission-service";
 import { PERMISSION } from "../constants/permissions";
 import { toast } from "react-hot-toast";
 import { logInfo, logWarn } from "../utils/logging-utils";
-import i18n from "../i18n/i18n";
+import i18n from '../i18n/i18n';
 import { parseErrorMessage } from "../utils/error-utils";
 
 export interface LaunchOverrides {
@@ -25,7 +26,7 @@ async function assertExperimentalLaunchAllowed(): Promise<boolean> {
       const isAllowed = await hasPermission(PERMISSION.EXPERIMENTAL_MODE);
       logInfo(`[ProcessService] Permission check result: ${isAllowed}`);
       if (!isAllowed) {
-        toast.error(i18n.t("settings.disable_experimental"));
+        toast.error(i18n.t('settings.disable_experimental'));
         return false;
       }
     }
@@ -35,28 +36,6 @@ async function assertExperimentalLaunchAllowed(): Promise<boolean> {
     );
   }
   return true;
-}
-
-export async function isMinecraftRunning(profileId: string): Promise<boolean> {
-  try {
-    const runningProcesses = await getRunningProcesses();
-    // Assuming ProcessMetadata has a field like 'profile_id' or 'profileId'
-    // Adjust 'proc.profile_id' if the actual field name is different
-    const processesForProfile = runningProcesses.filter(
-      (proc) => proc.profile_id === profileId,
-    );
-    return processesForProfile.length > 0;
-  } catch (error) {
-    console.error(
-      `[ProcessService] Error in isMinecraftRunning for profile ${profileId}:`,
-      error,
-    );
-    return false; // Assume not running on error
-  }
-}
-
-export async function killMinecraft(profileId: string): Promise<void> {
-  return invoke<void>("kill_minecraft", { profileId });
 }
 
 export async function launch(
@@ -87,8 +66,12 @@ export async function launch(
     quickPlaySingleplayer,
     quickPlayMultiplayer,
     migrationInfo,
-    skipLastPlayedUpdate,
+    skipLastPlayedUpdate
   });
+}
+
+export async function acceptMissingPackFiles(profileId: string, mods: string[]): Promise<void> {
+  return invoke<void>("accept_missing_pack_files", { profileId, mods });
 }
 
 export async function abort(profileId: string): Promise<void> {
@@ -118,84 +101,19 @@ export async function stopProcess(processId: string): Promise<void> {
   try {
     await invoke<void>("stop_process", { processId });
   } catch (error) {
-    console.error(
-      `[ProcessService] Failed to stop process ${processId}:`,
-      error,
-    );
+    console.error(`[ProcessService] Failed to stop process ${processId}:`, error);
     // Re-throw or handle as needed
-    throw error;
+    throw error; 
   }
 }
 
-/**
- * Opens a dedicated log viewer window for the specified process ID.
- */
-export async function openLogWindow(processId: string): Promise<void> {
-  console.debug(
-    `[ProcessService] Requesting log window for process ID: ${processId}`,
-  );
-  try {
-    // Pass processId (Uuid as string) to the Rust command
-    await invoke<void>("open_log_window", { processId });
-  } catch (error) {
-    console.error(
-      `[ProcessService] Failed to open log window for process ID ${processId}:`,
-      error,
-    );
-    // Handle or re-throw as appropriate
-    throw error;
-  }
-}
-
-export async function getProcess(
-  processId: string,
-): Promise<ProcessMetadata | null> {
+export async function getProcess(processId: string): Promise<ProcessMetadata | null> {
   try {
     return await invoke<ProcessMetadata | null>("get_process", { processId });
   } catch (error) {
-    console.error(
-      `[ProcessService] Failed to get process ${processId}:`,
-      error,
-    );
+    console.error(`[ProcessService] Failed to get process ${processId}:`, error);
     return null;
   }
-}
-
-export interface ProcessLogCursor {
-  cursor: number;
-  output: string;
-  new_file: boolean;
-}
-
-export function getProcessLogCursor(
-  sessionId: string,
-  cursor: number,
-  follow?: boolean,
-): Promise<ProcessLogCursor>;
-export function getProcessLogCursor(
-  sessionId: string,
-  cursor: number,
-  maxBytes?: number,
-  follow?: boolean,
-): Promise<ProcessLogCursor>;
-export async function getProcessLogCursor(
-  sessionId: string,
-  cursor: number,
-  maxBytesOrFollow?: number | boolean,
-  followArgument?: boolean,
-): Promise<ProcessLogCursor> {
-  const maxBytes =
-    typeof maxBytesOrFollow === "number" ? maxBytesOrFollow : undefined;
-  const follow =
-    typeof maxBytesOrFollow === "boolean"
-      ? maxBytesOrFollow
-      : followArgument;
-  return invoke<ProcessLogCursor>("get_process_log_cursor", {
-    sessionId,
-    cursor,
-    maxBytes,
-    follow,
-  });
 }
 
 /**
@@ -204,19 +122,13 @@ export async function getProcessLogCursor(
  * @param processId - The process UUID (for event emission, optional)
  * @param processStartTime - The process start time as ISO 8601 string (optional, filters out older crash reports)
  */
-export async function fetchCrashReport(
-  profileId: string,
-  processId?: string,
-  processStartTime?: string,
-): Promise<string | null> {
-  console.debug(
-    `[ProcessService] Fetching crash report for profile ${profileId}, process ${processId || "none"}, startTime ${processStartTime || "none"}`,
-  );
+export async function fetchCrashReport(profileId: string, processId?: string, processStartTime?: string): Promise<string | null> {
+  console.debug(`[ProcessService] Fetching crash report for profile ${profileId}, process ${processId || 'none'}, startTime ${processStartTime || 'none'}`);
   try {
     const crashContent = await invoke<string | null>("fetch_crash_report", {
       profileId,
       processId: processId || null,
-      processStartTime: processStartTime || null,
+      processStartTime: processStartTime || null
     });
     return crashContent || null;
   } catch (error) {
@@ -229,9 +141,52 @@ export async function fetchCrashReport(
  * Analyzes a crash log via the backend and returns the launcher-facing verdict.
  * The backend reports the crash to staff and returns a CrashCheckResult (see types/crash-analysis).
  */
-export async function checkCrashLog(
-  payload: CrashlogDto,
-): Promise<CrashCheckResult> {
+export async function checkCrashLog(payload: CrashlogDto): Promise<CrashCheckResult> {
   logInfo(`[ProcessService] Checking crash log: ${payload.mcLogsUrl}`);
   return invoke<CrashCheckResult>("check_crash_log_command", { payload });
+}
+
+export const LOG_VIEW_LEVELS: LogLevel[] = ["ERROR", "WARN", "INFO", "DEBUG", "TRACE", "UNKNOWN"];
+
+export interface LogViewFilter {
+  levels: LogLevel[];
+  search: string;
+  fromLine: number;
+}
+
+export interface LogViewStatus {
+  generation: number;
+  first: number;
+  total: number;
+  lines: number;
+  lineEnd: number;
+}
+
+export interface LogViewRow {
+  row: number;
+  level: LogLevel;
+  text: string;
+}
+
+export function getLogViewStatus(sessionId: string, filter: LogViewFilter): Promise<LogViewStatus> {
+  return invoke<LogViewStatus>("get_log_view_status", { sessionId, filter });
+}
+
+export function getLogViewRows(
+  sessionId: string,
+  filter: LogViewFilter,
+  start: number,
+  count: number,
+): Promise<{ status: LogViewStatus; rows: LogViewRow[] }> {
+  return invoke("get_log_view_rows", { sessionId, filter, start, count });
+}
+
+export function getLogViewText(
+  sessionId: string,
+  filter: LogViewFilter,
+  start: number,
+  end: number,
+  maxBytes: number,
+): Promise<string> {
+  return invoke<string>("get_log_view_text", { sessionId, filter, start, end, maxBytes });
 }

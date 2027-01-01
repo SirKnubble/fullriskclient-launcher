@@ -1,78 +1,39 @@
-"use client";
-
-import { useState } from "react";
-import { cn } from "../../lib/utils";
-import { MainLaunchButton } from "./MainLaunchButton";
-import { PlayerRig } from "./PlayerRig";
-import { useThemeStore } from "../../store/useThemeStore";
-import { Icon } from "@iconify/react";
-import { ServerLaunchCard } from "./ServerLaunchCard";
-import { useProfileStore } from "../../store/profile-store";
-import type { PromoOutlineConfig } from "@noriskclient/nrc-skin-renderer/postfx";
-import { useNavigate } from "react-router-dom";
-import { useTranslation } from "react-i18next";
-import { StaticTooltip } from "../ui/Tooltip";
-import { toast } from "sonner";
-import { isWorldCupEventActive } from "../../data/worldcup-event";
+import { cn } from '../../lib/utils';
+import { MainLaunchButton } from './MainLaunchButton';
+import { PlayerRig } from './PlayerRig';
+import { useWindowScale } from '../../hooks/useWindowScale';
+import { useThemeStore } from '../../store/useThemeStore';
+import { ServerLaunchCard } from './ServerLaunchCard';
+import type { PromoOutlineConfig } from '@noriskclient/nrc-skin-renderer/postfx';
+import { useNavigate } from 'react-router-dom';
+import { useTranslation } from 'react-i18next';
+import { toast } from 'react-hot-toast';
 
 // Featured server configuration
 // Option A: profileId = null → uses currently selected profile from MainLaunchButton
 // Option B: profileId = "uuid" → uses dedicated profile for this server
 const FEATURED_SERVER = {
-  address: "froglight.net",
-  name: "Froglight",
+  address: "hugosmp.net",
+  name: "HugoSMP.net",
   profileId: null as string | null,
 };
 
-const WM_PUBLIC_VIEWING = {
-  iconSrc: "/worldcup/football.png",
-  gameVersion: "1.21.11",
-};
+const MAX_RIG_SCALE = 1.6;
 
 interface PlayerActionsDisplayProps {
   playerName: string | null | undefined;
   launchButtonDefaultVersion: string;
   onLaunchVersionChange: (versionId: string) => void;
-  launchButtonVersions: Array<{
-    id: string;
-    label: string;
-    icon?: string;
-    isCustom?: boolean;
-    profileId: string;
+  launchButtonVersions: Array<{ 
+    id: string; 
+    label: string; 
+    icon?: string; 
+    isCustom?: boolean; 
+    profileId: string; 
   }>;
   className?: string;
-  displayMode?: "playerName" | "logo";
+  displayMode?: 'playerName' | 'logo';
   outline?: Partial<PromoOutlineConfig>;
-}
-
-function FeaturedPromoIcon({
-  src,
-  alt,
-  size = "md",
-}: {
-  src: string;
-  alt: string;
-  size?: "sm" | "md" | "lg";
-}) {
-  const [failed, setFailed] = useState(false);
-  const sizeClass =
-    size === "lg" ? "w-7 h-7" : size === "sm" ? "w-4 h-4" : "w-5 h-5";
-
-  if (failed) {
-    return (
-      <Icon icon="noto:soccer-ball" className={cn(sizeClass, "shrink-0")} />
-    );
-  }
-
-  return (
-    <img
-      src={src}
-      alt={alt}
-      className={cn(sizeClass, "shrink-0 object-contain")}
-      style={{ imageRendering: "pixelated" }}
-      onError={() => setFailed(true)}
-    />
-  );
 }
 
 export function PlayerActionsDisplay({
@@ -81,7 +42,7 @@ export function PlayerActionsDisplay({
   onLaunchVersionChange,
   launchButtonVersions,
   className,
-  displayMode = "playerName",
+  displayMode = 'playerName',
   outline,
 }: PlayerActionsDisplayProps) {
   const { t } = useTranslation();
@@ -91,8 +52,7 @@ export function PlayerActionsDisplay({
   const featureMode = useThemeStore((state) => state.featureMode);
   const setFeatureMode = useThemeStore((state) => state.setFeatureMode);
   const navigate = useNavigate();
-  const [poseTriggerRef, setPoseTriggerRef] =
-    useState<HTMLButtonElement | null>(null);
+  const rigScale = useWindowScale(MAX_RIG_SCALE);
 
   const isLoadingProfiles = launchButtonVersions.length === 0;
 
@@ -101,9 +61,7 @@ export function PlayerActionsDisplay({
       return FEATURED_SERVER.profileId;
     }
 
-    const selectedVersion = launchButtonVersions.find(
-      (v) => v.id === launchButtonDefaultVersion,
-    );
+    const selectedVersion = launchButtonVersions.find(v => v.id === launchButtonDefaultVersion);
     return selectedVersion?.profileId || null;
   };
 
@@ -111,7 +69,7 @@ export function PlayerActionsDisplay({
 
   const handleFeaturedServerMods = () => {
     if (!featuredServerProfileId) {
-      toast.error(t("profiles.errors.no_profile_selected"));
+      toast.error(t('profiles.errors.no_profile_selected'));
       return;
     }
 
@@ -122,48 +80,51 @@ export function PlayerActionsDisplay({
     setFeatureMode(!featureMode);
   };
 
-  const dropShadowX = "2px";
-  const dropShadowY = "4px";
-  const dropShadowBlur = "6px";
+  const dropShadowX = '2px';
+  const dropShadowY = '4px';
+  const dropShadowBlur = '6px';
   const commonDropShadowStyle = `drop-shadow(${dropShadowX} ${dropShadowY} ${dropShadowBlur} ${accentColor.value})`;
+  
+  const selectedVersionLabel = launchButtonVersions.find(v => v.id === launchButtonDefaultVersion)?.label;
 
-  const selectedVersionLabel = launchButtonVersions.find(
-    (v) => v.id === launchButtonDefaultVersion,
-  )?.label;
-
-  const worldCupActive = isWorldCupEventActive();
   return (
     <div
       className={cn(
         isFullRiskStyle
-          ? "relative flex flex-col items-center justify-center h-full"
+          ? "relative flex h-full flex-col items-center justify-center"
           : "flex flex-col items-center",
         className,
       )}
     >
       {isFullRiskStyle && (
-        <div className="pointer-events-none absolute inset-y-10 inset-x-0 fullrisk-outline opacity-95" />
+        <div
+          className="pointer-events-none absolute inset-0 fullrisk-outline z-0"
+          style={{
+            margin: "clamp(18px, 3vh, 34px) clamp(18px, 3vw, 34px)",
+            borderColor: `${accentColor.value}80`,
+            borderWidth: "6px",
+            boxShadow: `0 0 0 1px ${accentColor.value}20, inset 0 0 18px ${accentColor.value}12`,
+          }}
+        />
       )}
 
-      {displayMode === "logo" ? (
+      {displayMode === 'logo' ? (
         <img
-          src="norisk_logo_color.png"
+          src="/logo.png"
           alt="NoRisk Logo"
           className="h-48 sm:h-56 md:h-64 mb-[-80px] sm:mb-[-100px] md:mb-[-120px] relative z-0"
           style={{
             imageRendering: "pixelated",
-            filter: commonDropShadowStyle,
+            filter: commonDropShadowStyle
           }}
         />
       ) : null}
 
-      <div
-        className={cn(
-          "relative w-full max-w-[500px] flex flex-col items-center",
-          displayMode === "logo" && "z-10",
-        )}
-      >
-        <PlayerRig playerName={playerName} outline={outline} />
+      <div className={cn(
+        "relative w-full max-w-[500px] flex flex-col items-center",
+        displayMode === 'logo' && "z-10"
+      )}>
+        <PlayerRig playerName={playerName} outline={outline} scale={rigScale} />
 
         {!isLoadingProfiles && (
           <>
@@ -171,50 +132,24 @@ export function PlayerActionsDisplay({
             <div
               className={`absolute left-0 right-0 flex justify-center px-4 z-30 transition-all duration-300 ${
                 isFullRiskStyle
-                  ? featureMode
-                    ? "bottom-28"
-                    : "bottom-20"
-                  : featureMode
-                    ? "bottom-32"
-                    : "bottom-24"
+                  ? featureMode ? "bottom-28" : "bottom-20"
+                  : featureMode ? "bottom-32" : "bottom-24"
               }`}
               style={isFullRiskStyle ? { transform: "translateY(64px)" } : undefined}
             >
-              {!featureMode && worldCupActive ? (
-                <StaticTooltip
-                  content={t("wm.tooltip", {
-                    version: WM_PUBLIC_VIEWING.gameVersion,
-                    server: FEATURED_SERVER.address,
-                  })}
-                  delay={200}
-                >
-                  <button
-                    onClick={handleTopToggle}
-                    className="font-smallcaps text-base text-white/70 hover:text-white transition-all duration-200 cursor-pointer bg-transparent border-none p-0 whitespace-nowrap text-shadow"
-                  >
-                    <span className="flex items-center gap-2">
-                      <FeaturedPromoIcon
-                        src={WM_PUBLIC_VIEWING.iconSrc}
-                        alt=""
-                        size="md"
-                      />
-                      {t("wm.public_viewing")}
-                    </span>
-                  </button>
-                </StaticTooltip>
-              ) : (
-                <button
-                  onClick={handleTopToggle}
-                  className="font-smallcaps text-base text-white/70 hover:text-white transition-all duration-200 cursor-pointer bg-transparent border-none p-0 whitespace-nowrap text-shadow"
-                  title={
-                    featureMode
-                      ? t("wm.switch_to_main")
-                      : t("wm.switch_to_hugo", { server: FEATURED_SERVER.name })
-                  }
-                >
-                  {featureMode ? t("wm.switch_to_main") : FEATURED_SERVER.name}
-                </button>
-              )}
+              <button
+                onClick={handleTopToggle}
+                className="font-smallcaps text-base text-white/70 hover:text-white transition-all duration-200 cursor-pointer bg-transparent border-none p-0 whitespace-nowrap text-shadow"
+                title={
+                  featureMode
+                    ? t('wm.switch_to_main')
+                    : t('wm.switch_to_hugo', { server: FEATURED_SERVER.name })
+                }
+              >
+                {featureMode
+                  ? t('wm.switch_to_main')
+                  : FEATURED_SERVER.name}
+              </button>
             </div>
             <div
               className={`absolute left-0 right-0 flex justify-center px-4 ${

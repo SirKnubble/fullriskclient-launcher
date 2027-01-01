@@ -2,10 +2,13 @@ use crate::config::{ProjectDirsExt, LAUNCHER_DIRECTORY};
 use crate::error::{AppError, Result}; // Dein Result- und Fehlertyp
 use crate::integrations::norisk_packs::{get_norisk_pack_mod_filename, NoriskModEntryDefinition};
 use crate::state::State;
+use crate::utils::disk_space_utils::DiskSpaceUtils;
 use crate::utils::download_utils; // Added for DownloadUtils
-use futures::future::try_join_all; // Added for joining futures
+use crate::utils::export_utils::DISABLED_SUFFIX;
+use futures::future::{join_all, try_join_all}; // Added for joining futures
 use log::{error, info, warn};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc; // Added for Arc<Semaphore>
 use tokio::fs; // Verwende tokio::fs für async checks
 use tokio::sync::Semaphore; // Added for io_semaphore
@@ -193,10 +196,31 @@ pub struct FileNode {
 /// # Returns
 /// A Result containing the root FileNode with all its children
 pub async fn get_directory_structure(root_path: &Path, include_hidden: bool) -> Result<FileNode> {
-    walk_directory(root_path, include_hidden, &mut Vec::new()).await
+    walk_directory(root_path, include_hidden, None, &mut Vec::new()).await
 }
 
-async fn walk_directory(root_path: &Path, include_hidden: bool, ancestors: &mut Vec<PathBuf>) -> Result<FileNode> {
+pub async fn get_directory_level(root_path: &Path, include_hidden: bool) -> Result<FileNode> {
+    walk_directory(root_path, include_hidden, Some(1), &mut Vec::new()).await
+}
+
+pub async fn copy_new_files(sources: &[PathBuf], target: &Path) -> Result<Vec<String>> {
+    fs::create_dir_all(target).await?;
+    let mut skipped = Vec::new();
+    for source in sources {
+        let name = source
+            .file_name()
+            .ok_or_else(|| AppError::Other(format!("Not a file: {}", source.display())))?;
+        let destination = target.join(name);
+        if fs::try_exists(&destination).await? {
+            skipped.push(name.to_string_lossy().into_owned());
+            continue;
+        }
+        fs::copy(source, &destination).await?;
+    }
+    Ok(skipped)
+}
+
+async fn walk_directory(root_path: &Path, include_hidden: bool, depth: Option<usize>, ancestors: &mut Vec<PathBuf>) -> Result<FileNode> {
     // Get metadata for the root path
     let metadata = fs::metadata(root_path).await.map_err(|e| AppError::Io(e))?;
 
@@ -224,8 +248,11 @@ async fn walk_directory(root_path: &Path, include_hidden: bool, ancestors: &mut 
         });
     }
 
-    let canonical = fs::canonicalize(root_path).await.unwrap_or_else(|_| root_path.to_path_buf());
-    if ancestors.contains(&canonical) {
+    let canonical = match depth {
+        Some(0) => None,
+        _ => Some(fs::canonicalize(root_path).await.unwrap_or_else(|_| root_path.to_path_buf())),
+    };
+    let Some(canonical) = canonical.filter(|c| !ancestors.contains(c)) else {
         return Ok(FileNode {
             name,
             path: root_path.to_path_buf(),
@@ -234,9 +261,9 @@ async fn walk_directory(root_path: &Path, include_hidden: bool, ancestors: &mut 
             size: 0,
             last_modified,
         });
-    }
+    };
     ancestors.push(canonical);
-    let listed = read_children(root_path, include_hidden, ancestors).await;
+    let listed = read_children(root_path, include_hidden, depth.map(|d| d - 1), ancestors).await;
     ancestors.pop();
     let mut children = listed?;
 
@@ -256,7 +283,7 @@ async fn walk_directory(root_path: &Path, include_hidden: bool, ancestors: &mut 
     })
 }
 
-async fn read_children(root_path: &Path, include_hidden: bool, ancestors: &mut Vec<PathBuf>) -> Result<Vec<FileNode>> {
+async fn read_children(root_path: &Path, include_hidden: bool, depth: Option<usize>, ancestors: &mut Vec<PathBuf>) -> Result<Vec<FileNode>> {
     // If it's a directory, read its entries and process each one
     let mut children = Vec::new();
     let mut entries = fs::read_dir(root_path).await.map_err(|e| AppError::Io(e))?;
@@ -274,7 +301,7 @@ async fn read_children(root_path: &Path, include_hidden: bool, ancestors: &mut V
         }
 
         // Recursively process this entry - using Box::pin to handle recursion
-        match Box::pin(walk_directory(&path, include_hidden, ancestors)).await {
+        match Box::pin(walk_directory(&path, include_hidden, depth, ancestors)).await {
             Ok(node) => children.push(node),
             Err(e) => {
                 // Log the error but continue with other entries
@@ -284,65 +311,6 @@ async fn read_children(root_path: &Path, include_hidden: bool, ancestors: &mut V
     }
 
     Ok(children)
-}
-
-/// Flattens a directory structure into a vector of paths with their relative depths.
-/// Useful for UI rendering where a flat list with indentation is preferred.
-///
-/// # Arguments
-/// * `node` - The root node to flatten
-/// * `depth` - The current depth (should be 0 for the initial call)
-/// * `result` - The vector to populate (should be empty for the initial call)
-pub fn flatten_directory_structure(
-    node: &FileNode,
-    depth: usize,
-    result: &mut Vec<(FileNode, usize)>,
-) {
-    result.push((node.clone(), depth));
-
-    for child in &node.children {
-        flatten_directory_structure(child, depth + 1, result);
-    }
-}
-
-/// Filters a directory structure based on a set of excluded paths.
-/// Returns a new tree with only the files and directories that should be included.
-///
-/// # Arguments
-/// * `node` - The root node to filter
-/// * `excluded_paths` - Set of paths (as strings) that should be excluded
-///
-/// # Returns
-/// A new FileNode with excluded paths removed
-pub fn filter_directory_structure(
-    node: &FileNode,
-    excluded_paths: &std::collections::HashSet<String>,
-) -> Option<FileNode> {
-    // If this node's path is excluded, skip the entire subtree
-    if excluded_paths.contains(&node.path.to_string_lossy().to_string()) {
-        return None;
-    }
-
-    // For files, simply return a clone if not excluded
-    if !node.is_dir {
-        return Some(node.clone());
-    }
-
-    // For directories, filter children and keep the directory if it has any children left
-    let filtered_children: Vec<FileNode> = node
-        .children
-        .iter()
-        .filter_map(|child| filter_directory_structure(child, excluded_paths))
-        .collect();
-
-    // Only return the directory if it has children or is the root
-    if !filtered_children.is_empty() || node.path.parent().is_none() {
-        let mut filtered_node = node.clone();
-        filtered_node.children = filtered_children;
-        Some(filtered_node)
-    } else {
-        None
-    }
 }
 
 /// Filters a directory structure based on a set of included paths.
@@ -610,66 +578,6 @@ pub async fn copy_profile_files(
     Ok(total_files_copied)
 }
 
-/// Example function showing how to copy a profile with exclusions.
-/// This demonstrates how to use the directory structure and filtering functions.
-///
-/// # Arguments
-/// * `source_profile_path` - The source profile directory path
-/// * `dest_profile_path` - The destination profile directory path
-/// * `excluded_paths` - Paths to exclude from copying
-///
-/// # Returns
-/// Result with the number of files copied
-pub async fn copy_profile_with_exclusions(
-    source_profile_path: &Path,
-    dest_profile_path: &Path,
-    excluded_paths: &[PathBuf],
-) -> Result<u64> {
-    info!(
-        "Copying profile from {} to {} with {} exclusions",
-        source_profile_path.display(),
-        dest_profile_path.display(),
-        excluded_paths.len()
-    );
-
-    // Get the io_semaphore from global state
-    let state = crate::state::State::get().await?;
-    let io_semaphore = state.io_semaphore.clone();
-
-    // Convert excluded paths to strings and put them in a HashSet for efficient lookup
-    let excluded_set: std::collections::HashSet<String> = excluded_paths
-        .iter()
-        .map(|p| p.to_string_lossy().to_string())
-        .collect();
-
-    // First, get the complete directory structure
-    let dir_structure = get_directory_structure(source_profile_path, false).await?;
-
-    // Filter the structure based on exclusions
-    let filtered_structure = filter_directory_structure(&dir_structure, &excluded_set)
-        .ok_or_else(|| AppError::Other("All files were excluded, nothing to copy".to_string()))?;
-
-    // Create the destination directory if it doesn't exist
-    if !dest_profile_path.exists() {
-        fs::create_dir_all(dest_profile_path)
-            .await
-            .map_err(|e| AppError::Io(e))?;
-    }
-
-    // Copy the files according to the filtered structure
-    let files_copied = copy_profile_files(
-        &filtered_structure,
-        source_profile_path,
-        dest_profile_path,
-        io_semaphore,
-    )
-    .await?;
-
-    info!("Profile copy completed. Copied {} files.", files_copied);
-
-    Ok(files_copied)
-}
-
 // Konstante aus dem mod_downloader/norisk_pack_downloader übernehmen
 const MOD_CACHE_DIR_NAME: &str = "mod_cache";
 
@@ -787,30 +695,7 @@ pub async fn copy_dir_recursively(src: &Path, dst: &Path, semaphore: Arc<Semapho
         ops.len()
     );
 
-    let mut copy_futures = Vec::new();
-    for (source_file, dest_file) in ops {
-        let sem_clone = semaphore.clone();
-        let fut = async move {
-            let _permit = sem_clone
-                .acquire_owned()
-                .await
-                .map_err(|e| AppError::Other(format!("Semaphore acquire error: {}", e)))?;
-
-            fs::copy(&source_file, &dest_file).await.map_err(|e| {
-                error!(
-                    "Failed to copy file {} to {}: {}",
-                    source_file.display(),
-                    dest_file.display(),
-                    e
-                );
-                AppError::Io(e)
-            })?;
-            Ok::<(), AppError>(())
-        };
-        copy_futures.push(fut);
-    }
-
-    try_join_all(copy_futures).await?;
+    copy_files(&ops, &semaphore).await?;
 
     info!(
         "Parallel copy from {} to {} completed.",
@@ -819,6 +704,68 @@ pub async fn copy_dir_recursively(src: &Path, dst: &Path, semaphore: Arc<Semapho
     );
 
     Ok(())
+}
+
+async fn copy_files(ops: &[(PathBuf, PathBuf)], semaphore: &Semaphore) -> Result<()> {
+    let has_failed = AtomicBool::new(false);
+    let has_failed = &has_failed;
+
+    let copies = ops.iter().map(|(source_file, dest_file)| async move {
+        let _permit = semaphore
+            .acquire()
+            .await
+            .map_err(|e| AppError::Other(format!("Semaphore acquire error: {}", e)))?;
+        if has_failed.load(Ordering::Relaxed) {
+            return Ok(());
+        }
+
+        fs::copy(source_file, dest_file).await.map_err(|e| {
+            has_failed.store(true, Ordering::Relaxed);
+            error!(
+                "Failed to copy file {} to {}: {}",
+                source_file.display(),
+                dest_file.display(),
+                e
+            );
+            AppError::Io(e)
+        })?;
+        Ok(())
+    });
+
+    join_all(copies).await.into_iter().collect()
+}
+
+async fn ensure_space_for_copy(ops: &[(PathBuf, PathBuf)], dst: &Path) -> Result<()> {
+    let mut required_bytes = 0;
+    for (source_file, _) in ops {
+        required_bytes += fs::metadata(source_file).await.map_or(0, |meta| meta.len());
+    }
+
+    match DiskSpaceUtils::ensure_space_for_download(dst, required_bytes, 0.0).await {
+        Err(e @ AppError::InsufficientDiskSpace { .. }) => Err(e),
+        _ => Ok(()),
+    }
+}
+
+pub async fn copy_profile_dir(src: &Path, dst: &Path, semaphore: Arc<Semaphore>) -> Result<u64> {
+    let mut ops = Vec::new();
+    collect_copy_operations(src, dst, &mut ops, &mut Vec::new()).await?;
+    ensure_space_for_copy(&ops, dst).await?;
+    copy_files(&ops, &semaphore).await?;
+    Ok(ops.len() as u64)
+}
+
+pub async fn remove_dir_on_failure<T>(
+    dir: &Path,
+    work: impl std::future::Future<Output = Result<T>>,
+) -> Result<T> {
+    let result = work.await;
+    if result.is_err() {
+        if let Err(e) = fs::remove_dir_all(dir).await {
+            warn!("Could not remove incomplete folder {}: {}", dir.display(), e);
+        }
+    }
+    result
 }
 
 /// Counts files recursively in a directory
@@ -928,6 +875,12 @@ pub async fn copy_dir_with_progress(
     copy_recursive(source, target, semaphore, progress_counter, state, profile_id, total_files).await
 }
 
+pub fn replacement_path(current: &Path, new_filename: &str) -> PathBuf {
+    let is_disabled = current.to_string_lossy().ends_with(DISABLED_SUFFIX);
+    let suffix = if is_disabled { DISABLED_SUFFIX } else { "" };
+    current.with_file_name(format!("{new_filename}{suffix}"))
+}
+
 /// Downloads and replaces a local mod file atomically.
 /// This function downloads a file from a URL to a temporary location,
 /// then atomically replaces the existing file.
@@ -951,7 +904,7 @@ pub async fn download_and_replace_file(
         .parent()
         .ok_or_else(|| AppError::InvalidInput("Invalid current item path".to_string()))?;
 
-    let target_path = dir.join(new_filename);
+    let target_path = replacement_path(&current_path, new_filename);
 
     // Ensure directory exists
     fs::create_dir_all(dir).await.map_err(AppError::Io)?;
@@ -1027,6 +980,6 @@ pub fn to_launchable_ascii(segment: &str) -> String {
     format!("profile-{:06x}", hash & 0xffffff)
 }
 
-#[cfg(test)]
-#[path = "path_utils_test.rs"]
-mod tests;
+pub fn to_forward_slashes(path: &str) -> String {
+    path.replace('\\', "/")
+}

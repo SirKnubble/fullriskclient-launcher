@@ -1,6 +1,7 @@
 /** @type {import('tailwindcss').Config} */
 module.exports = {
   darkMode: ["class"],
+  future: { hoverOnlyWhenSupported: true },
   content: [
     "./*.html",
     "./src/**/*.{js,ts,jsx,tsx}",
@@ -71,11 +72,16 @@ module.exports = {
       animation: {
         float: "float 3s ease-in-out infinite",
         pulse: "pulse 2s cubic-bezier(0.4, 0, 0.6, 1) infinite",
+        indeterminate: "indeterminate 1.4s ease-in-out infinite",
       },
       keyframes: {
         float: {
           "0%, 100%": { transform: "translateY(0)" },
           "50%": { transform: "translateY(-10px)" },
+        },
+        indeterminate: {
+          "0%": { transform: "translateX(-100%)" },
+          "100%": { transform: "translateX(300%)" },
         },
       },
       boxShadow: {
@@ -85,5 +91,11 @@ module.exports = {
       },
     },
   },
-  plugins: [require("tailwindcss-animate")],
+  plugins: [
+    require("tailwindcss-animate"),
+    ({ addVariant }) => {
+      addVariant("tight-rail", "@container (max-height: 255px)");
+      addVariant("short-rail", "@container (max-height: 223px)");
+    },
+  ],
 };

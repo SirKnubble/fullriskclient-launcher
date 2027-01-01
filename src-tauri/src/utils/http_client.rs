@@ -31,6 +31,10 @@ pub fn nrc_put(url: impl IntoUrl) -> NrcRequest {
     NrcRequest::new(HTTP_CLIENT.put(url))
 }
 
+pub fn nrc_patch(url: impl IntoUrl) -> NrcRequest {
+    NrcRequest::new(HTTP_CLIENT.patch(url))
+}
+
 pub fn nrc_delete(url: impl IntoUrl) -> NrcRequest {
     NrcRequest::new(HTTP_CLIENT.delete(url))
 }
@@ -47,6 +51,11 @@ impl NrcRequest {
         self.builder = self
             .builder
             .header("Authorization", format!("Bearer {}", token));
+        self
+    }
+
+    pub fn header(mut self, name: &str, value: impl AsRef<str>) -> Self {
+        self.builder = self.builder.header(name, value.as_ref());
         self
     }
 
@@ -67,6 +76,11 @@ impl NrcRequest {
 
     pub fn body(mut self, body: impl Into<reqwest::Body>) -> Self {
         self.builder = self.builder.body(body);
+        self
+    }
+
+    pub fn form<T: Serialize + ?Sized>(mut self, form: &T) -> Self {
+        self.builder = self.builder.form(form);
         self
     }
 

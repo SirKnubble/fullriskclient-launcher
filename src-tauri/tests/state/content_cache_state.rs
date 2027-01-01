@@ -209,6 +209,32 @@ async fn prune_drops_hashes_of_deleted_files() {
 }
 
 #[tokio::test]
+async fn forgets_file_hashes_of_one_folder_only() {
+    let m = manager().await;
+    let entry = FileHashEntry {
+        size: 1,
+        mtime_ms: 1,
+        sha1: "h".to_string(),
+    };
+    let root = std::path::Path::new("data").join("meta_100%");
+    let inside = root.join("libraries").join("a.jar").to_string_lossy().to_string();
+    let sibling = std::path::Path::new("data")
+        .join("meta_100% old")
+        .join("a.jar")
+        .to_string_lossy()
+        .to_string();
+    m.put_file_hashes(vec![(inside.clone(), entry.clone()), (sibling.clone(), entry)])
+        .await;
+    m.put_entry(K, &inside, None, Some("x".to_string()), TTL_METADATA_MS)
+        .await;
+
+    assert_eq!(m.forget_file_hashes_in(&root).await.unwrap(), 1);
+    assert!(m.get_file_hash(&inside, 1, 1).await.is_none());
+    assert!(m.get_file_hash(&sibling, 1, 1).await.is_some());
+    assert!(m.get_entry::<String>(K, &inside).await.is_some());
+}
+
+#[tokio::test]
 async fn key_formats_are_stable() {
     assert_eq!(
         project_versions_cache_key(
@@ -247,7 +273,6 @@ async fn no_pool_means_miss_not_panic() {
         .await;
     assert!(m.get_entry::<String>(K, "a").await.is_none());
     assert!(m.get_file_hash("/p", 1, 1).await.is_none());
-    assert!(m.save().await.is_ok());
 }
 
 #[tokio::test]

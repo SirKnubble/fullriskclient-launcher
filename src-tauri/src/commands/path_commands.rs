@@ -1,6 +1,7 @@
 use crate::config::{ProjectDirsExt, HTTP_CLIENT, LAUNCHER_DIRECTORY};
 use crate::error::{AppError, CommandError};
-use crate::state::profile_state::{ImageSource, ProfileBanner};
+#[cfg(desktop)]
+use crate::state::profile_state::{CardBackground, ImageSource, ProfileBanner};
 use crate::state::state_manager::State;
 use log::{debug, error, info, warn};
 use serde::Deserialize;
@@ -28,6 +29,7 @@ pub async fn get_launcher_directory() -> Result<String> {
     Ok(path.to_string_lossy().to_string())
 }
 
+#[cfg(desktop)]
 /// Resolves an image path from various source types to an absolute file:// URL
 /// This handles different ImageSource types and returns a format suitable for web display
 #[command]
@@ -135,6 +137,7 @@ pub async fn resolve_image_path(
     }
 }
 
+#[cfg(desktop)]
 /// Uploads an image as a profile icon, copying it to a standard location within the profile's directory.
 /// Returns the relative path to the icon within the profile directory.
 #[command]
@@ -172,7 +175,7 @@ pub async fn upload_profile_images(payload: UploadProfileImagesPayload) -> Resul
         }
     }
 
-    let target_image_filename = format!("{}{}", image_type, extension);
+    let target_image_filename = format!("{}-{}{}", image_type, profile_uuid, extension);
 
     let target_dir = profile_instance_path.join(target_sub_dir_name);
     let target_file_path = target_dir.join(&target_image_filename); // Use new filename
@@ -302,10 +305,7 @@ pub async fn upload_profile_images(payload: UploadProfileImagesPayload) -> Resul
         info!("No source path or URL provided for profile image upload for profile {}. Ensuring directory exists and profile will point to standard image path.", payload.profile_id);
     }
 
-    let relative_image_path_str = PathBuf::from(target_sub_dir_name)
-        .join(&target_image_filename) // Use new filename
-        .to_string_lossy()
-        .to_string();
+    let relative_image_path_str = format!("{}/{}", target_sub_dir_name, target_image_filename);
 
     // Update the profile to use this new image path
     let mut profile = profile_manager.get_profile(profile_uuid).await?;
@@ -324,7 +324,9 @@ pub async fn upload_profile_images(payload: UploadProfileImagesPayload) -> Resul
             profile_uuid, relative_image_path_str
         );
     } else if image_type == "background" {
-        profile.background = Some(new_banner_source);
+        profile.background = Some(CardBackground::Image {
+            source: new_banner_source.source,
+        });
         info!(
             "Successfully updated profile {} to use background at relative path: {}",
             profile_uuid, relative_image_path_str

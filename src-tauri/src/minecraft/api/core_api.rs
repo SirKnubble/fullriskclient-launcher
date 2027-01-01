@@ -1,15 +1,16 @@
 use crate::{
     error::Result,
-    minecraft::dto::afkpoints::{AfkPointsBalance, DailyClaimResult, DailyClaimState},
     minecraft::dto::norisk_user::NoRiskUserMinimal,
-    utils::http_client::{nrc_get, nrc_post},
+    utils::http_client::{nrc_delete, nrc_get, nrc_post},
 };
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
-#[derive(Deserialize)]
-struct ApplixirSessionResponse {
-    token: String,
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AccountDeletion {
+    #[serde(default)]
+    pub due_at: Option<i64>,
 }
 
 pub struct CoreApi;
@@ -19,12 +20,8 @@ impl CoreApi {
         Self
     }
 
-    pub fn get_api_base(is_experimental: bool) -> &'static str {
-        if is_experimental {
-            "https://api-staging.norisk.gg/api/v1/core"
-        } else {
-            "https://api.norisk.gg/api/v1/core"
-        }
+    pub fn get_api_base(is_experimental: bool) -> String {
+        crate::utils::api_base::api_url(is_experimental, "core")
     }
 
     pub async fn get_minimal_user_info(
@@ -43,52 +40,36 @@ impl CoreApi {
             .await
     }
 
-    pub async fn mint_applixir_session(
-        &self,
-        norisk_token: &str,
-        is_experimental: bool,
-    ) -> Result<String> {
-        let url = format!("{}/applixir/session", Self::get_api_base(is_experimental));
-        let session = nrc_get(&url)
-            .bearer(norisk_token)
-            .json::<ApplixirSessionResponse>("AppLixir session")
-            .await?;
-        Ok(session.token)
+    fn deletion_url(is_experimental: bool) -> String {
+        format!("{}/user/deletion", Self::get_api_base(is_experimental))
     }
 
-    pub async fn get_afkpoints_balance(
-        &self,
-        norisk_token: &str,
-        is_experimental: bool,
-    ) -> Result<AfkPointsBalance> {
-        let url = format!("{}/afkpoints/balance", Self::get_api_base(is_experimental));
-        nrc_get(&url)
-            .bearer(norisk_token)
-            .json::<AfkPointsBalance>("AFK Points balance")
-            .await
+    pub async fn account_deletion(token: &str, is_experimental: bool) -> Result<AccountDeletion> {
+        nrc_get(Self::deletion_url(is_experimental)).bearer(token).json("Account deletion").await
     }
 
-    pub async fn get_daily_claim_state(
-        &self,
-        norisk_token: &str,
-        is_experimental: bool,
-    ) -> Result<DailyClaimState> {
-        let url = format!("{}/afkpoints/daily", Self::get_api_base(is_experimental));
-        nrc_get(&url)
-            .bearer(norisk_token)
-            .json::<DailyClaimState>("AFK daily state")
-            .await
+    pub async fn request_account_deletion(token: &str, is_experimental: bool) -> Result<AccountDeletion> {
+        nrc_post(Self::deletion_url(is_experimental)).bearer(token).json("Request account deletion").await
     }
 
-    pub async fn claim_daily(
+    pub async fn cancel_account_deletion(token: &str, is_experimental: bool) -> Result<AccountDeletion> {
+        nrc_delete(Self::deletion_url(is_experimental)).bearer(token).json("Cancel account deletion").await
+    }
+
+    pub async fn get_minimal_users(
         &self,
         norisk_token: &str,
+        target_uuids: &[Uuid],
+        requester_uuid: &Uuid,
         is_experimental: bool,
-    ) -> Result<DailyClaimResult> {
-        let url = format!("{}/afkpoints/daily/claim", Self::get_api_base(is_experimental));
+    ) -> Result<Vec<NoRiskUserMinimal>> {
+        let url = format!("{}/users/online", Self::get_api_base(is_experimental));
+
         nrc_post(&url)
+            .query(&[("uuid", requester_uuid.to_string())])
             .bearer(norisk_token)
-            .json::<DailyClaimResult>("AFK daily claim")
+            .json_body(target_uuids)
+            .json::<Vec<NoRiskUserMinimal>>("Minimal users")
             .await
     }
 }

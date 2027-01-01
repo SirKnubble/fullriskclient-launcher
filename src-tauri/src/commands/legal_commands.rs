@@ -54,18 +54,31 @@ pub struct LegalPrompt {
 pub struct LegalStatus {
     prompt: Option<LegalPrompt>,
     notice: Option<PendingLegalDocument>,
-}
-
-async fn pool() -> Result<SqlitePool> {
-    let state = State::get().await?;
-    crate::state::db::pool_of(&state.db).await.ok_or_else(|| {
-        AppError::Other("The launcher database is not available".to_string()).into()
-    })
+    first_run_skipped: bool,
 }
 
 async fn fetch_updates() -> Result<Vec<LegalDocumentUpdate>> {
     let is_experimental = State::get().await?.config_manager.is_experimental_mode().await;
     Ok(LegalApi::get_updates(is_experimental).await?)
+}
+
+static REQUESTED_AT_STARTUP: std::sync::Mutex<
+    Option<tauri::async_runtime::JoinHandle<Result<Vec<LegalDocumentUpdate>>>>,
+> = std::sync::Mutex::new(None);
+
+pub fn request_updates_at_startup() {
+    *REQUESTED_AT_STARTUP.lock().unwrap_or_else(|e| e.into_inner()) =
+        Some(tauri::async_runtime::spawn(fetch_updates()));
+}
+
+async fn updates() -> Result<Vec<LegalDocumentUpdate>> {
+    let requested = REQUESTED_AT_STARTUP.lock().unwrap_or_else(|e| e.into_inner()).take();
+    if let Some(request) = requested {
+        if let Ok(updates) = request.await {
+            return updates;
+        }
+    }
+    fetch_updates().await
 }
 
 fn accepted_version(doc: &LegalDocumentUpdate) -> u32 {
@@ -124,7 +137,7 @@ async fn acknowledge_where(keep: impl Fn(LegalDocumentKind) -> bool) -> Result<(
         .filter(|doc| kind_of(doc).is_some_and(&keep))
         .map(|doc| (doc.slug.as_str(), doc.locale.as_str(), accepted_version(doc)))
         .collect();
-    store_versions(&pool().await?, &versions).await
+    store_versions(&crate::state::db::launcher_pool().await?, &versions).await
 }
 
 fn document_for<'a>(
@@ -170,7 +183,12 @@ fn pending_document(
 
 #[command]
 pub async fn get_legal_status(locale: String, accepted_legacy_terms: bool) -> Result<LegalStatus> {
-    let updates = match fetch_updates().await {
+    if crate::config::first_run_skipped() {
+        info!("Skipping the questions of the first start, NRC_SKIP_FIRST_RUN is set");
+        return Ok(LegalStatus { first_run_skipped: true, ..LegalStatus::default() });
+    }
+
+    let updates = match updates().await {
         Ok(updates) => updates,
         Err(e) => {
             warn!("Skipping the legal check, updates could not be fetched: {:?}", e);
@@ -179,7 +197,7 @@ pub async fn get_legal_status(locale: String, accepted_legacy_terms: bool) -> Re
     };
     *SHOWN.lock().unwrap_or_else(|e| e.into_inner()) = Some(updates.clone());
 
-    let pool = pool().await?;
+    let pool = crate::state::db::launcher_pool().await?;
     let mut acknowledged = acknowledged_versions(&pool).await?;
 
     if acknowledged.is_empty() && accepted_legacy_terms {
@@ -201,13 +219,13 @@ pub async fn get_legal_status(locale: String, accepted_legacy_terms: bool) -> Re
     if pending.iter().any(|doc| doc.kind == LegalDocumentKind::Consent) {
         return Ok(LegalStatus {
             prompt: Some(LegalPrompt { first_time, documents: pending }),
-            notice: None,
+            ..LegalStatus::default()
         });
     }
 
     Ok(LegalStatus {
-        prompt: None,
         notice: pending.into_iter().find(|doc| doc.kind == LegalDocumentKind::Notice),
+        ..LegalStatus::default()
     })
 }
 

@@ -13,15 +13,16 @@ const attributionFile = join(root, "THIRD_PARTY_ICONS.md");
 /** Icon sets we ship. A name with any other prefix is an error. */
 const COLLECTIONS = [
   "solar", "pixel", "mdi", "simple-icons", "circle-flags", "ph",
-  "material-symbols", "mingcute", "svg-spinners", "noto", "lucide",
+  "material-symbols", "mingcute", "svg-spinners", "lucide",
   "line-md", "ic", "fluent", "eos-icons",
 ];
 
 /** `prefix:name` shaped string literals that are not icons (tailwind variants, CSS values). */
 const NOT_ICONS = new Set([
-  "hover", "group-hover", "focus", "active", "data", "0",
-  "visibility", "overflow", "md",
-  "permissions", "react-resizable-panels",
+  "hover", "group-hover", "focus", "focus-visible", "focus-within", "group-focus-visible", "active", "group-active",
+  "disabled", "motion-safe", "motion-reduce", "before", "after", "sm", "md", "lg", "xl", "data", "0",
+  "visibility", "overflow", "permissions", "react-resizable-panels", "live", "voice", "friends-window", "friends",
+  "account", "backend",
 ]);
 
 const ICON_RE = /["'`]([a-z][a-z0-9-]*):([a-z0-9][a-z0-9-]*)["'`]/g;

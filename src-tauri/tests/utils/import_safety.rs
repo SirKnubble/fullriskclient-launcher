@@ -134,7 +134,8 @@ fn neutralises_the_disclosed_noriskpack_payload() {
 
     assert_eq!(profile.settings.java_path, None);
     assert!(!profile.settings.use_custom_java_path);
-    assert_eq!(profile.settings.custom_jvm_args, None);
+    assert!(!profile.settings.use_custom_jvm_args);
+    assert_eq!(profile.settings.jvm_args, "");
 
     assert!(profile.mods.is_empty());
 
@@ -258,6 +259,39 @@ fn keeps_banners_a_pack_may_legitimately_ship() {
 }
 
 #[test]
+fn a_banner_saved_on_windows_keeps_working_after_import() {
+    let mut profile: Profile = serde_json::from_value(serde_json::json!({
+        "name": "Pack",
+        "path": "pack",
+        "game_version": "1.21.5",
+        "loader": "fabric",
+        "banner": { "source": { "type": "relativeProfile", "path": "NoRiskClientLauncher\\icon.png" } },
+        "settings": { "java_path": null, "overwrite_loader_version": null, "memory": { "min": 1024, "max": 4096 } }
+    }))
+    .expect("payload should parse");
+    sanitize_imported_profile(&mut profile);
+    assert_eq!(
+        serde_json::to_value(profile.banner).unwrap()["source"]["path"],
+        "NoRiskClientLauncher/icon.png"
+    );
+}
+
+#[test]
+fn a_backslash_banner_cannot_escape_the_profile() {
+    let mut profile: Profile = serde_json::from_value(serde_json::json!({
+        "name": "Pack",
+        "path": "pack",
+        "game_version": "1.21.5",
+        "loader": "fabric",
+        "banner": { "source": { "type": "relativeProfile", "path": "..\\..\\evil.png" } },
+        "settings": { "java_path": null, "overwrite_loader_version": null, "memory": { "min": 1024, "max": 4096 } }
+    }))
+    .expect("payload should parse");
+    sanitize_imported_profile(&mut profile);
+    assert!(profile.banner.is_none());
+}
+
+#[test]
 fn version_strings_reject_path_characters() {
     assert!(is_version_like("0.16.9"));
     assert!(is_version_like("1.21.5-build.4"));
@@ -308,4 +342,26 @@ fn safe_relative_path_rejects_escapes_and_empties() {
             bad
         );
     }
+}
+
+fn imported_background(background: &str) -> Option<serde_json::Value> {
+    let payload = format!(
+        r#"{{ "name": "Pack", "path": "pack", "game_version": "1.21.5", "loader": "fabric",
+            "settings": {{ "memory": {{ "min": 1024, "max": 4096 }} }}, "background": {background} }}"#
+    );
+    let mut profile: Profile = serde_json::from_str(&payload).expect("payload should parse");
+    sanitize_imported_profile(&mut profile);
+    profile.background.map(|b| serde_json::to_value(b).unwrap())
+}
+
+#[test]
+fn a_pack_may_ship_a_pattern_or_a_real_block_background() {
+    assert!(imported_background(r#"{ "type": "pattern", "id": 4 }"#).is_some());
+    assert!(imported_background(r#"{ "type": "block", "id": "diamond_block" }"#).is_some());
+}
+
+#[test]
+fn a_block_background_with_a_crafted_id_is_dropped() {
+    assert!(imported_background(r#"{ "type": "block", "id": "../../evil" }"#).is_none());
+    assert!(imported_background(r#"{ "type": "block", "id": "" }"#).is_none());
 }

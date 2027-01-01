@@ -1,24 +1,21 @@
-"use client";
-
 import React, { useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
-import type { ExportPackFormat, Profile } from "../../../types/profile"; // Adjust path as needed
+import type { ExportPackFormat, ExportProfileParams, MissingMod, Profile } from "../../../types/profile";
 import { SearchStyleInput } from "../../ui/Input";
 import { Checkbox } from "../../ui/Checkbox";
 import { Tooltip } from "../../ui/Tooltip";
 import { cn } from "../../../lib/utils";
 import { Button } from "../../ui/buttons/Button";
-import { Card } from "../../ui/Card";
+import { ExportFileSelector } from "./ExportFileSelector";
 import { Icon } from "@iconify/react";
-import { FileNodeViewer } from "../../file-explorer/FileNodeViewer"; // Adjust path as needed
-import type { FileNode } from "../../../types/fileSystem"; // Adjust path as needed
-import * as ProfileService from "../../../services/profile-service"; // Adjust path as needed
+import * as ProfileService from "../../../services/profile-service";
 import { toast } from "react-hot-toast";
 import { useThemeStore } from "../../../store/useThemeStore";
 import gsap from "gsap";
-import { listen } from "@tauri-apps/api/event";
-import { EventType, type EventPayload } from "../../../types/events";
+import { exportStepText, useExportProgress } from "../../../hooks/useExportProgress";
 import { parseErrorMessage } from "../../../utils/error-utils";
+import { useGlobalModal } from "../../../hooks/useGlobalModal";
+import { ExportMissingModsModal } from "../../modals/ExportMissingModsModal";
 
 const EXPORT_FORMATS: {
   value: ExportPackFormat;
@@ -70,22 +67,19 @@ export function ExportSettingsTab({
   isInModalContext = false, // Default to false
 }: ExportSettingsTabProps) {
   const { t } = useTranslation();
+  const { showModal, hideModal } = useGlobalModal();
   const [exportFilename, setExportFilename] = useState(profile.name);
   const [exportFormat, setExportFormat] =
     useState<ExportPackFormat>("noriskpack");
   const [selectedExportPaths, setSelectedExportPaths] = useState<Set<string>>(
-    new Set(),
+    new Set()
   );
   // Ref to hold the latest selection, initialized with the initial state
   const selectedExportPathsRef = useRef<Set<string>>(selectedExportPaths);
 
   const [exportOpenFolder, setExportOpenFolder] = useState(true);
 
-  const [directoryStructure, setDirectoryStructure] = useState<FileNode | null>(
-    null,
-  );
   const [isLoadingDirectory, setIsLoadingDirectory] = useState(true);
-  const [directoryError, setDirectoryError] = useState<string | null>(null);
 
   const [isExporting, setIsExporting] = useState(false);
   const [exportProgress, setExportProgress] = useState<number | null>(null);
@@ -93,9 +87,8 @@ export function ExportSettingsTab({
   const exportToastIdRef = useRef<string | null>(null);
 
   const isBackgroundAnimationEnabled = useThemeStore(
-    (state) => state.isBackgroundAnimationEnabled,
-  );
-  const accentColor = useThemeStore((state) => state.accentColor);
+    (state) => state.isBackgroundAnimationEnabled
+  );  const accentColor = useThemeStore((state) => state.accentColor);
 
   const handleFileSelectionChange = (newSelectedPaths: Set<string>) => {
     setSelectedExportPaths(newSelectedPaths);
@@ -106,147 +99,81 @@ export function ExportSettingsTab({
     selectedExportPathsRef.current = selectedExportPaths;
   }, [selectedExportPaths]);
 
-  // Listen for export progress events
-  useEffect(() => {
-    if (!isExporting || !profile.id) return;
-
-    let isMounted = true;
-    const unlistenPromise = listen<EventPayload>("state_event", (event) => {
-      if (!isMounted) return;
-      const payload = event.payload;
-
-      // Only handle events for this profile
-      if (
-        payload.target_id === profile.id &&
-        payload.event_type === EventType.ExportingProfile
-      ) {
-        setExportMessage(payload.message);
-
-        if (payload.progress !== null) {
-          const progressPercent = Math.round(payload.progress * 100);
-          setExportProgress(progressPercent);
-
-          // Update the existing loading toast with progress
-          if (exportToastIdRef.current) {
-            toast.loading(`${payload.message} (${progressPercent}%)`, {
-              id: exportToastIdRef.current,
-            });
-          }
-        }
+  useExportProgress(
+    profile.id,
+    (step, progressPercent) => {
+      const message = exportStepText(t, step);
+      setExportMessage(message);
+      if (progressPercent === null) return;
+      setExportProgress(progressPercent);
+      if (exportToastIdRef.current) {
+        toast.loading(`${message} (${progressPercent}%)`, { id: exportToastIdRef.current });
       }
-    });
-
-    return () => {
-      isMounted = false;
-      unlistenPromise.then((unlisten) => unlisten()).catch(console.error);
-    };
-  }, [isExporting, profile.id]);
-
-  useEffect(() => {
-    const fetchStructure = async () => {
-      if (!profile.id) {
-        setDirectoryError(t("export.profile_id_missing"));
-        setIsLoadingDirectory(false);
-        return;
-      }
-      setIsLoadingDirectory(true);
-      setDirectoryError(null);
-      try {
-        const structure = await ProfileService.getProfileDirectoryStructure(
-          profile.id,
-        );
-        console.log(structure);
-        setDirectoryStructure(structure);
-      } catch (err) {
-        console.error("Failed to fetch directory structure:", err);
-        const message = parseErrorMessage(err);
-        setDirectoryError(
-          t("export.load_structure_failed", { error: message }),
-        );
-        toast.error(t("export.load_structure_failed", { error: message }));
-      } finally {
-        setIsLoadingDirectory(false);
-      }
-    };
-    fetchStructure();
-  }, [profile.id]);
-
-  const getAllPathsRecursive = (node: FileNode, paths: Set<string>) => {
-    paths.add(node.path);
-    if (node.is_dir && node.children) {
-      for (const child of node.children) {
-        getAllPathsRecursive(child, paths);
-      }
-    }
-  };
-  const handleSelectAll = () => {
-    if (!directoryStructure) return;
-    const newSelectedPaths = new Set<string>();
-    if (directoryStructure.children) {
-      directoryStructure.children.forEach((childNode) =>
-        getAllPathsRecursive(childNode, newSelectedPaths),
-      );
-    }
-    setSelectedExportPaths(newSelectedPaths);
-    selectedExportPathsRef.current = newSelectedPaths;
-  };
-
-  const handleDeselectAll = () => {
-    const emptySet = new Set<string>();
-    setSelectedExportPaths(emptySet);
-    selectedExportPathsRef.current = emptySet;
-  };
+    },
+    isExporting,
+  );
 
   const handleExport = async () => {
     if (!exportFilename.trim()) {
-      toast.error(t("export.enter_filename"));
+      toast.error(t('export.enter_filename'));
       return;
     }
 
-    const currentPathsForExport = selectedExportPathsRef.current;
-
-    // Set exporting state and reset progress
-    setIsExporting(true);
-    setExportProgress(0);
-    setExportMessage(t("export.starting"));
-
-    const exportPromise = ProfileService.exportProfile({
+    const selectedPaths = selectedExportPathsRef.current;
+    await runExport({
       profile_id: profile.id,
       file_name: exportFilename,
-      include_files:
-        currentPathsForExport.size > 0 // Use the value from the ref
-          ? Array.from(currentPathsForExport) // Use the value from the ref
-          : undefined,
+      include_files: selectedPaths.size > 0 ? Array.from(selectedPaths) : undefined,
       open_folder: exportOpenFolder,
       format: exportFormat,
     });
+  };
 
-    // Store the toast ID so we can update it with progress
-    const toastId = toast.loading(
-      t("export.exporting_profile", { name: exportFilename }),
-    );
+  const runExport = async (params: ExportProfileParams) => {
+    setIsExporting(true);
+    setExportProgress(0);
+    setExportMessage(t('export.starting'));
+    const toastId = toast.loading(t('export.exporting_profile', { name: params.file_name }));
     exportToastIdRef.current = toastId;
 
     try {
-      const exportPath = await exportPromise;
-      toast.success(t("export.export_success", { path: exportPath }), {
-        id: toastId,
-      });
-      setIsExporting(false);
-      setExportProgress(null);
-      setExportMessage("");
-      exportToastIdRef.current = null;
+      const outcome = await ProfileService.exportProfile(params);
+      if (outcome.status === "missing_mods") {
+        toast.dismiss(toastId);
+        askAboutMissingMods(params, outcome.missing_mods);
+      } else if (outcome.missing_mods.length > 0) {
+        toast.success(
+          t('export.export_success_missing', { path: outcome.path, count: outcome.missing_mods.length }),
+          { id: toastId, duration: 10000 },
+        );
+      } else {
+        toast.success(t('export.export_success', { path: outcome.path }), { id: toastId });
+      }
     } catch (err) {
-      const message = parseErrorMessage(err);
       console.error("Failed to export profile:", err);
-      toast.error(t("export.export_failed", { error: message }), {
-        id: toastId,
-      });
+      toast.error(t('export.export_failed', { error: parseErrorMessage(err) }), { id: toastId, duration: 10000 });
+    } finally {
       setIsExporting(false);
       setExportProgress(null);
       setExportMessage("");
       exportToastIdRef.current = null;
     }
+  };
+
+  const askAboutMissingMods = (params: ExportProfileParams, missingMods: MissingMod[]) => {
+    const modalId = `export-missing-mods-${params.profile_id}`;
+    const exportAgain = (allowMissingMods: boolean) => {
+      hideModal(modalId);
+      void runExport({ ...params, allow_missing_mods: allowMissingMods });
+    };
+    showModal(modalId, (
+      <ExportMissingModsModal
+        missingMods={missingMods}
+        onExportAnyway={() => exportAgain(true)}
+        onRetry={() => exportAgain(false)}
+        onClose={() => hideModal(modalId)}
+      />
+    ));
   };
 
   // GSAP animation for the tab content, similar to other tabs
@@ -256,7 +183,7 @@ export function ExportSettingsTab({
       gsap.fromTo(
         contentRef.current,
         { opacity: 0, y: 20 },
-        { opacity: 1, y: 0, duration: 0.3, ease: "power2.out" },
+        { opacity: 1, y: 0, duration: 0.3, ease: "power2.out" }
       );
     }
   }, [isBackgroundAnimationEnabled]);
@@ -289,10 +216,10 @@ export function ExportSettingsTab({
       {!isInModalContext && (
         <div>
           <h3 className="text-lg font-smallcaps text-white mb-1">
-            {t("export.title")}
+            {t('export.title')}
           </h3>
           <p className="text-xs text-white/70 mb-4 font-minecraft tracking-wide">
-            {t("export.description")}
+            {t('export.description')}
           </p>
         </div>
       )}
@@ -305,14 +232,14 @@ export function ExportSettingsTab({
             htmlFor="exportFilename"
             className="block text-base text-white font-smallcaps mb-2"
           >
-            {t("export.filename_label")}
+            {t('export.filename_label')}
           </label>
           <div className="flex items-center gap-2">
             <div className="flex-1 min-w-0">
               <SearchStyleInput
                 value={exportFilename}
                 onChange={(e) => setExportFilename(e.target.value)}
-                placeholder={t("placeholders.enter_filename")}
+                placeholder={t('placeholders.enter_filename')}
                 icon="solar:document-text-bold"
                 disabled={isExporting}
               />
@@ -322,7 +249,7 @@ export function ExportSettingsTab({
                 const isSelected = exportFormat === format.value;
                 const isLocked = format.disabled === true;
                 const label = isLocked
-                  ? t("export.format_coming_soon", {
+                  ? t('export.format_coming_soon', {
                       format: t(format.labelKey),
                     })
                   : t(format.labelKey);
@@ -373,7 +300,7 @@ export function ExportSettingsTab({
             </div>
           </div>
           <p className="mt-1 text-xs text-white/50 font-minecraft tracking-wide truncate">
-            {t("export.saved_as", {
+            {t('export.saved_as', {
               filename: `${exportFilename.trim() || profile.name}.${
                 EXPORT_FORMATS.find((format) => format.value === exportFormat)
                   ?.extension ?? exportFormat
@@ -384,68 +311,17 @@ export function ExportSettingsTab({
         {/* File selection section */}
         <div>
           <h4 className="text-base font-smallcaps text-white mb-1">
-            {t("export.select_files_title")}
+            {t('export.select_files_title')}
           </h4>
           <p className="text-xs text-white/70 mb-3 font-minecraft tracking-wide">
-            {t("export.select_files_description")}
+            {t('export.select_files_description')}
           </p>
-          <div className="flex gap-2 mb-3">
-            <Button
-              variant="ghost"
-              size="sm"
-              onClick={handleSelectAll}
-              disabled={
-                isLoadingDirectory ||
-                !directoryStructure ||
-                !directoryStructure.children ||
-                directoryStructure.children.length === 0
-              }
-              icon={
-                <Icon icon="solar:check-read-outline" className="w-4 h-4" />
-              }
-              className="text-xs px-3 py-1.5"
-            >
-              {t("common.select_all")}
-            </Button>
-            <Button
-              variant="ghost"
-              size="sm"
-              onClick={handleDeselectAll}
-              disabled={isLoadingDirectory || selectedExportPaths.size === 0}
-              icon={
-                <Icon icon="solar:close-circle-outline" className="w-4 h-4" />
-              }
-              className="text-xs px-3 py-1.5"
-            >
-              {t("export.deselect_all")}
-            </Button>
-          </div>
-          <Card
-            variant="flat"
-            className="p-3 bg-black/20 border border-white/10 max-h-64 min-h-64 overflow-y-auto custom-scrollbar"
-          >
-            <FileNodeViewer
-              rootNode={directoryStructure}
-              loading={isLoadingDirectory}
-              error={directoryError}
-              selectedFiles={selectedExportPaths}
-              onSelectionChange={handleFileSelectionChange}
-              checkboxesEnabled={true}
-              hideRootNode={true}
-              preSelectPaths={[
-                "resourcepacks",
-                "shaderpacks",
-                "options.txt",
-                "NoRiskClientLauncher",
-                "config",
-                "custom_mods",
-                "mods",
-              ]}
-              selectChildrenWithParent={true}
-              defaultRootCollapsed={false}
-              className="text-sm"
-            />
-          </Card>
+          <ExportFileSelector
+            profileId={profile.id}
+            selected={selectedExportPaths}
+            onSelectionChange={handleFileSelectionChange}
+            onLoadingChange={setIsLoadingDirectory}
+          />
         </div>
 
         {/* Progress indicator during export (shown in both contexts) */}
@@ -474,8 +350,8 @@ export function ExportSettingsTab({
               <Checkbox
                 checked={exportOpenFolder}
                 onChange={(e) => setExportOpenFolder(e.target.checked)}
-                label={t("export.open_folder_after")}
-                className="text-sm"
+                label={t('export.open_folder_after')}
+              className="text-sm"
                 customSize="md"
                 disabled={isExporting}
                 variant="flat"
@@ -513,9 +389,7 @@ export function ExportSettingsTab({
                 size="md"
                 className="text-sm w-full md:w-auto"
               >
-                {isExporting
-                  ? t("export.exporting")
-                  : t("export.export_profile")}
+                {isExporting ? t('export.exporting') : t('export.export_profile')}
               </Button>
             </div>
           </>

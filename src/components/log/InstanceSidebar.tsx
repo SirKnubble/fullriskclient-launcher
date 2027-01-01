@@ -1,17 +1,21 @@
-import { useState, useEffect, useMemo, useRef } from "react";
+import { useState, useEffect, useMemo } from "react";
 import { useTranslation } from "react-i18next";
+import i18n from "../../i18n/i18n";
 import { Icon } from "@iconify/react";
 import { invoke, convertFileSrc } from "@tauri-apps/api/core";
-import { listen, emitTo, type UnlistenFn } from "@tauri-apps/api/event";
+import { emitTo } from "@tauri-apps/api/event";
 import { useThemeStore } from "../../store/useThemeStore";
 import { useProcessStore, getProcessStatus, ProcessMetrics } from "../../store/useProcessStore";
-import { useLaunchStateStore, LaunchState } from "../../store/launch-state-store";
-import { ProcessMetadata, ProcessState } from "../../types/processState";
+import { useLaunchStateStore } from "../../store/launch-state-store";
+import { ProcessMetadata } from "../../types/processState";
 import { EventType } from "../../types/events";
 import * as ProcessService from "../../services/process-service";
 import { usePlayerAvatar } from "../../hooks/usePlayerAvatar";
+import { useTauriEvent } from "../../hooks/useTauriEvent";
 import { requireMinecraftAccount } from "../../lib/require-account";
-import { handleIconImgLoad } from "../profiles/IconPicker";
+import { openPackFilesMissingPrompt } from "../../lib/pack-files-missing";
+import { handleIconImgLoad } from "../../lib/texture-image";
+import { translateApiError } from "../../utils/nrc-error-translations";
 
 type InstanceStatus = "running" | "idle" | "crashed" | "starting" | "stopping";
 
@@ -79,8 +83,8 @@ function processToInstance(process: ProcessMetadata, metrics?: ProcessMetrics, e
   return {
     id: process.id,
     profileId: process.profile_id,
-    name: process.profile_name || "Unknown Profile",
-    version: process.minecraft_version || "Unknown",
+    name: process.profile_name || i18n.t("instances.unknown_profile"),
+    version: process.minecraft_version || i18n.t("common.unknown"),
     loader: process.modloader?.toLowerCase() || "vanilla",
     loaderVersion: process.modloader_version || undefined,
     status: getProcessStatus(process.state),
@@ -95,9 +99,6 @@ function processToInstance(process: ProcessMetadata, metrics?: ProcessMetrics, e
     accountName: process.account_name || undefined,
   };
 }
-
-import { loaderIconSrc } from "../../lib/loader-icons";
-const getLoaderIcon = loaderIconSrc;
 
 // Get status color
 const getStatusColor = (status: InstanceStatus): string => {
@@ -280,7 +281,6 @@ export function InstanceSidebar({
   // Get launcher log functions
   const addLauncherLog = useProcessStore((state) => state.addLauncherLog);
   const clearLauncherLogs = useProcessStore((state) => state.clearLauncherLogs);
-  const clearLogs = useProcessStore((state) => state.clearLogs);
 
   // Fetch processes on mount
   useEffect(() => {
@@ -302,42 +302,21 @@ export function InstanceSidebar({
     return () => clearInterval(interval);
   }, []);
 
-  // Listen for launch status events to update button UI (launcher logs are handled in useProcessEvents)
-  const eventListenerRef = useRef<UnlistenFn | null>(null);
-  useEffect(() => {
-    let isSubscribed = true;
+  useTauriEvent<{ event_type: string; target_id: string | null; message: string }>(
+    "state_event",
+    ({ event_type, target_id: profileId, message }) => {
+      if (!profileId) return;
 
-    const setupListener = async () => {
-      eventListenerRef.current = await listen<{
-        event_type: string;
-        target_id: string | null;
-        message: string;
-      }>("state_event", (event) => {
-        if (!isSubscribed) return;
-
-        const payload = event.payload;
-        const profileId = payload.target_id;
-
-        if (!profileId) return;
-
-        // Handle launch status events for button UI only
-        if (payload.event_type === EventType.LaunchSuccessful) {
-          finalizeButtonLaunch(profileId);
-        } else if (payload.event_type === EventType.Error) {
-          finalizeButtonLaunch(profileId, payload.message || "Error");
+      if (event_type === EventType.LaunchSuccessful) {
+        finalizeButtonLaunch(profileId);
+      } else if (event_type === EventType.Error) {
+        if (getProfileState(profileId).isButtonLaunching) {
+          openPackFilesMissingPrompt(profileId, message);
         }
-      });
-    };
-
-    setupListener();
-
-    return () => {
-      isSubscribed = false;
-      if (eventListenerRef.current) {
-        eventListenerRef.current();
+        finalizeButtonLaunch(profileId, message ? translateApiError(message) : "Error");
       }
-    };
-  }, [finalizeButtonLaunch]);
+    },
+  );
 
   // Convert processes to instance data (merge running + stopped)
   const instances = useMemo(() => {
@@ -421,22 +400,16 @@ export function InstanceSidebar({
 
     // Clear old logs before starting new launch
     clearLauncherLogs(profileId);
-    // Also clear old MC logs from stopped processes with same profile
-    for (const [processId, stoppedProcess] of stoppedProcesses) {
-      if (stoppedProcess.profile_id === profileId) {
-        clearLogs(processId);
-      }
-    }
 
     // Start launch with visual feedback
-    initiateButtonLaunch(profileId);
+    initiateButtonLaunch(profileId, () => handleLaunchProfile(profileId));
 
     try {
       await ProcessService.launch(profileId);
       // Launch initiated successfully - status updates will come from events
     } catch (error) {
       console.error("Failed to launch profile:", error);
-      const errorMsg = typeof error === "string" ? error : (error as Error).message || "Launch failed";
+      const errorMsg = typeof error === "string" ? error : (error as Error).message || t("instances.launch_failed");
       finalizeButtonLaunch(profileId, errorMsg);
     }
   };
@@ -455,7 +428,7 @@ export function InstanceSidebar({
       </div>
 
       {/* Instance List */}
-      <div className="flex-1 overflow-y-auto p-3 space-y-2 custom-scrollbar">
+      <div className="min-h-0 flex-1 overflow-y-auto p-3 space-y-2 custom-scrollbar">
         {isLoading && instances.length === 0 ? (
           <div className="flex items-center justify-center py-8 text-white/50 text-sm font-minecraft">
             <Icon icon="svg-spinners:pulse-3" className="w-6 h-6 mr-2" />
@@ -494,7 +467,7 @@ export function InstanceSidebar({
 
       {/* Actions Footer - for selected instance */}
       {selectedInstance && (
-        <div className="px-3 py-3 bg-black/30 rounded-lg mx-3 mb-3">
+        <div className="shrink-0 px-3 py-3 bg-black/30 rounded-lg mx-3 mb-3">
           <div className="flex items-center justify-between mb-2">
             <span className="text-xs font-minecraft text-white/50 truncate">
               {selectedInstance.name}

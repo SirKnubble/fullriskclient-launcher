@@ -1,6 +1,4 @@
-"use client";
-
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { gsap } from "gsap";
 import { cn } from "../../lib/utils";
@@ -12,8 +10,15 @@ import { MinecraftAccountManager } from "../account/MinecraftAccountManager";
 import { IconButton } from "../ui/buttons/IconButton";
 import { useSocialsModalStore } from "../../store/socials-modal-store";
 import { useFriendsStore } from "../../store/friends-store";
+import { useChatStore, visibleUnread } from "../../store/chat-store";
 import { Icon } from "@iconify/react";
+import { getCurrentWindow } from "@tauri-apps/api/window";
+import { NotificationBadge } from "../ui/NotificationBadge";
+import { toast } from "../ui/GlobalToaster";
+import { translateApiError } from "../../utils/nrc-error-translations";
 import { NotificationBell } from "./NotificationBell";
+import { McRealButton } from "./McRealButton";
+import { openFriendsWindow } from "../../services/friends-window-service";
 import { useThemeStore } from "../../store/useThemeStore";
 
 interface UserProfileBarProps {
@@ -26,12 +31,11 @@ export function UserProfileBar({ className }: UserProfileBarProps) {
   const dropdownRef = useRef<HTMLDivElement>(null);
   const [isAccountDropdownOpen, setIsAccountDropdownOpen] = useState(false);
   const { initializeAccounts } = useMinecraftAuthStore();
-  const uiStylePreset = useThemeStore((state) => state.uiStylePreset);
-  const isFullRiskStyle = uiStylePreset === "fullrisk";
   const accountCount = useMinecraftAuthStore((s) => s.accounts.length);
   const [_, setMounted] = useState(false);
   const { openModal: openSocialsModal } = useSocialsModalStore();
-  const { toggleSidebar: toggleFriendsSidebar } = useFriendsStore();
+  const friendsUnread = useFriendsUnreadCount();
+  const isFullRiskStyle = useThemeStore((state) => state.uiStylePreset === "fullrisk");
 
   useEffect(() => {
     setMounted(true);
@@ -71,25 +75,28 @@ export function UserProfileBar({ className }: UserProfileBarProps) {
 
   return (
     <div className={cn("relative flex items-center gap-3", className)}>
-      <div className={cn("profile-bar-container flex items-center gap-2", isFullRiskStyle ? "px-1 py-1" : undefined)}>
+      <div className="profile-bar-container flex min-w-0 items-center gap-2">
         {!isFullRiskStyle && <NotificationBell />}
-        <RunningInstancesIndicator />
+        <RunningInstancesIndicator className={cn("min-w-28 shrink-[9999]", isFullRiskStyle && "mr-4")} />
 
-        <div ref={profileButtonRef}>
+        <div ref={profileButtonRef} className="min-w-0">
           <CurrentAccountDisplay
             onClick={toggleAccountDropdown}
             className="h-10"
           />
         </div>
 
-        <IconButton
-          icon={<Icon icon="solar:users-group-rounded-linear" className="w-5 h-5" />}
-          onClick={toggleFriendsSidebar}
-          variant="flat"
-          size="sm"
-          aria-label={t('header.toggle_friends')}
-          className="text-white/70 hover:text-white h-10 w-10"
-        />
+        <span className="relative shrink-0">
+          <IconButton
+            icon={<Icon icon="solar:users-group-rounded-linear" className="w-5 h-5" />}
+            onClick={onOpenFriends}
+            variant="flat"
+            size="sm"
+            aria-label={t('header.open_friends')}
+            className="text-white/70 hover:text-white h-10 w-10"
+          />
+          <NotificationBadge count={friendsUnread} />
+        </span>
 
         <IconButton
           icon={<Icon icon="solar:link-linear" className="w-5 h-5" />}
@@ -97,9 +104,11 @@ export function UserProfileBar({ className }: UserProfileBarProps) {
           variant="flat"
           size="sm"
           aria-label={t('header.open_socials')}
-          className="text-white/70 hover:text-white h-10 w-10"
+          className="shrink-0 text-white/70 hover:text-white h-10 w-10"
         />
       </div>
+
+  
 
       <Dropdown
         ref={dropdownRef}
@@ -112,4 +121,33 @@ export function UserProfileBar({ className }: UserProfileBarProps) {
       </Dropdown>
     </div>
   );
+}
+
+function onOpenFriends() {
+  openFriendsWindow().catch((e) => toast.error(translateApiError(e)));
+}
+
+function useFriendsUnreadCount(): number {
+  const chats = useChatStore((s) => s.chats);
+  const readUpTo = useChatStore((s) => s.readUpTo);
+  const pendingRequests = useFriendsStore((s) => s.pendingRequests);
+  const currentUserUuid = useFriendsStore((s) => s.currentUser?.uuid);
+
+  useEffect(() => {
+    const unlisten = getCurrentWindow().onFocusChanged(({ payload: focused }) => {
+      if (!focused) return;
+      void useChatStore.getState().loadChats();
+      void useFriendsStore.getState().loadPendingRequests();
+    });
+    return () => {
+      void unlisten.then((fn) => fn());
+    };
+  }, []);
+
+  return useMemo(() => {
+    const me = currentUserUuid?.toLowerCase();
+    const unread = chats.reduce((sum, c) => sum + visibleUnread(c, me, readUpTo), 0);
+    const incoming = me ? pendingRequests.filter((r) => r.receiver?.toLowerCase() === me).length : 0;
+    return unread + incoming;
+  }, [chats, readUpTo, pendingRequests, currentUserUuid]);
 }

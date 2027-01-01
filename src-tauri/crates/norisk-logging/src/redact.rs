@@ -259,7 +259,7 @@ const RULES: &[Rule] = &[
         replace: Replace::Template("$1: \"*****\""),
     },
     Rule {
-        pattern: r#"(?i)(?-u:\b)(access_token|refresh_token|id_token|code|client_secret|password|token|sig|signature)=[^&\s"]+"#,
+        pattern: r#"(?i)(?-u:\b)(access_token|accessToken|refresh_token|refreshToken|id_token|code|client_secret|password|token|session|sig|signature)=[^&\s"]+"#,
         replace: Replace::Template("$1=*****"),
     },
     Rule {
@@ -495,4 +495,36 @@ pub fn mask_identifier(value: &str) -> String {
         Some((split, _)) => format!("{}...", &value[..split]),
         None => "*****".to_string(),
     }
+}
+
+static MASK_LITERALS: Lazy<Vec<Vec<u8>>> = Lazy::new(|| {
+    let group = Regex::new(r"\$\{?\d+\}?").expect("template group pattern");
+    let templates = RULES.iter().filter_map(|rule| match rule.replace {
+        Replace::Template(template) => Some(template),
+        Replace::With(_) => None,
+    });
+    let mut literals: Vec<String> = templates
+        .flat_map(|template| group.split(template).map(str::to_string).collect::<Vec<_>>())
+        .collect();
+    literals.extend(
+        ["Basic *****", " ***", IP_PLACEHOLDER, "*****", "<HOST>", "<USER>", "<PLAYER>", "<PLAYER_UUID>"]
+            .map(str::to_string),
+    );
+    literals
+        .into_iter()
+        .filter(|literal| !literal.is_empty())
+        .map(|literal| literal.to_lowercase().into_bytes())
+        .collect()
+});
+
+pub fn masking_can_create(needle_lower: &str) -> bool {
+    let needle = needle_lower.as_bytes();
+    let agree = |a: &[u8], b: &[u8]| {
+        let n = a.len().min(b.len());
+        a[..n] == b[..n]
+    };
+    MASK_LITERALS.iter().any(|literal| {
+        (0..needle.len()).any(|i| agree(&needle[i..], literal))
+            || (0..literal.len()).any(|j| agree(&literal[j..], needle))
+    })
 }

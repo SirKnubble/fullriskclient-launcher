@@ -3,6 +3,8 @@ use crate::config::{ProjectDirsExt, LAUNCHER_DIRECTORY};
 use crate::error::{AppError, Result};
 use crate::minecraft::dto::piston_meta::AssetIndex;
 use crate::state::event_state::{EventPayload, EventType, ProgressThrottle};
+#[cfg(desktop)]
+use crate::state::profile_state::Profile;
 use crate::state::State;
 use async_compression::tokio::bufread::GzipDecoder;
 // Import the Engine trait for encode/decode methods
@@ -17,10 +19,11 @@ use serde::Serialize; // Added Serialize directly
 use futures::future::try_join_all;
 use std::env;
 use std::io::Cursor;
-use std::net::SocketAddr;
+use std::net::{IpAddr, SocketAddr};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
+use std::time::Duration;
 use tokio::fs;
 use tokio::io::{AsyncReadExt as _, BufReader};
 use trust_dns_resolver::config::{ResolverConfig, ResolverOpts};
@@ -36,11 +39,15 @@ use crate::minecraft::dto::skin_payloads::{
     SkinModelVariant, SkinSource,
 }; // Added imports for SkinSource and related types
 use crate::utils::hash_utils::calculate_sha1_from_bytes;
+#[cfg(desktop)]
 use crate::utils::path_utils;
 
 // --- End New Helper Imports ---
 
 // Referenziere unsere server_ping-Modul, das sich im gleichen Verzeichnis befindet
+
+const DEFAULT_SERVER_PORT: u16 = 25565;
+const JOIN_LOOKUP_TIMEOUT: Duration = Duration::from_secs(5);
 
 // --- Struct for World Info ---
 #[derive(Debug, Clone, Serialize)]
@@ -152,12 +159,6 @@ pub fn get_default_minecraft_dir() -> PathBuf {
             None => PathBuf::new(),
         }
     }
-}
-
-/// Checks if standard Minecraft assets can be reused and copies them if possible
-/// Returns Ok(true) if assets were copied, Ok(false) if they weren't
-pub async fn try_reuse_minecraft_assets(asset_index: &AssetIndex) -> Result<bool> {
-    try_reuse_minecraft_assets_with_progress(asset_index, Uuid::nil()).await
 }
 
 /// Version of try_reuse_minecraft_assets that reports progress events
@@ -614,6 +615,7 @@ pub async fn emit_copy_progress(
     Ok(())
 }
 
+#[cfg(desktop)]
 /// Copies StartUpHelper data from the noriskclient/new directory to a new profile's directory.
 /// This runs only if the profile is a standard version and its directory is empty.
 /// This method is called BEFORE the standard Minecraft data copy.
@@ -658,6 +660,7 @@ pub async fn copy_startup_helper_data(
     Ok(())
 }
 
+#[cfg(desktop)]
 /// Copies initial user data (saves, options, etc.) from the default .minecraft directory
 /// to a new profile's directory.
 /// This runs only if the profile is a standard version and its directory is empty.
@@ -856,6 +859,7 @@ pub async fn copy_initial_data_from_default_minecraft(
     Ok(())
 }
 
+#[cfg(desktop)]
 /// Copies additional files specified in StartUpHelper from noriskclient/new/ directory
 /// to the profile directory. Only copies files that don't already exist.
 /// This runs BEFORE the standard Minecraft data copy to allow StartUpHelper files
@@ -1044,6 +1048,7 @@ pub async fn copy_startup_helper_files(
 }
 
 // --- New Function to Get Profile Worlds ---
+#[cfg(desktop)]
 /// Lists the singleplayer worlds found in the profile's saves directory.
 /// Currently only returns the folder name.
 pub async fn get_profile_worlds(profile_id: Uuid) -> Result<Vec<WorldInfo>> {
@@ -1255,7 +1260,6 @@ pub struct ServerInfo {
 /// into host and port, handling default port and IPv6 bracket notation.
 /// Inspired by Modrinth Launcher's implementation.
 fn parse_minecraft_address(address: &str) -> std::result::Result<(String, u16), String> {
-    let default_port = 25565;
     let (host_part, port_str) = if address.starts_with('[') {
         // IPv6 Address like [::1] or [::1]:25566
         let close_bracket_index = match address.rfind(']') {
@@ -1314,7 +1318,7 @@ fn parse_minecraft_address(address: &str) -> std::result::Result<(String, u16), 
             Ok(p) => p,
             Err(_) => return Err(format!("Unparseable port number: {}", p_str)),
         },
-        None => default_port,
+        None => DEFAULT_SERVER_PORT,
     };
 
     // Basic validation: host part should not be empty
@@ -1325,9 +1329,8 @@ fn parse_minecraft_address(address: &str) -> std::result::Result<(String, u16), 
     Ok((host_part.to_string(), port))
 }
 
-/// Lists the multiplayer servers found in the profile's servers.dat file.
-pub async fn get_profile_servers(profile_id: Uuid) -> Result<Vec<ServerInfo>> {
-    info!("[Servers] Getting servers for profile {}", profile_id);
+#[cfg(desktop)]
+async fn profile_servers_dat(profile_id: Uuid) -> Result<(Profile, PathBuf)> {
     let state = State::get().await?;
 
     // Try to get the user profile first, or fall back to standard profile if ID matches
@@ -1364,6 +1367,35 @@ pub async fn get_profile_servers(profile_id: Uuid) -> Result<Vec<ServerInfo>> {
         .profile_manager
         .calculate_instance_path_for_profile(&profile)?;
     let servers_dat_path = instance_path.join("servers.dat");
+    Ok((profile, servers_dat_path))
+}
+
+static SERVERS_DAT_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+#[cfg(desktop)]
+pub async fn edit_profile_servers(profile_id: Uuid, edit: &crate::utils::server_list::ServerListEdit) -> Result<()> {
+    if edit.is_noop() {
+        return Ok(());
+    }
+    let (profile, servers_dat_path) = profile_servers_dat(profile_id).await?;
+    let _guard = SERVERS_DAT_LOCK.lock().await;
+    let current = match fs::read(&servers_dat_path).await {
+        Ok(bytes) => Some(bytes),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+        Err(e) => return Err(AppError::Io(e)),
+    };
+    let updated = crate::utils::server_list::apply_server_list_edit(current.as_deref(), edit)
+        .map_err(|e| AppError::Other(e.to_string()))?;
+    crate::utils::file_utils::write_atomic(&servers_dat_path, &updated).await?;
+    info!("[Servers] Updated servers.dat for profile '{}'", profile.name);
+    Ok(())
+}
+
+#[cfg(desktop)]
+/// Lists the multiplayer servers found in the profile's servers.dat file.
+pub async fn get_profile_servers(profile_id: Uuid) -> Result<Vec<ServerInfo>> {
+    info!("[Servers] Getting servers for profile {}", profile_id);
+    let (profile, servers_dat_path) = profile_servers_dat(profile_id).await?;
     info!(
         "[Servers] Looking for servers.dat at: {}",
         servers_dat_path.display()
@@ -1569,6 +1601,34 @@ fn extract_text_from_json(value: &serde_json::Value) -> Option<String> {
     }
 }
 
+pub async fn resolve_join_address(address: &str) -> std::result::Result<(String, u16), String> {
+    let (host, port) = parse_minecraft_address(address)?;
+    if port != DEFAULT_SERVER_PORT || host.parse::<IpAddr>().is_ok() {
+        return Ok((host, port));
+    }
+    let resolver = TokioAsyncResolver::tokio(ResolverConfig::default(), ResolverOpts::default());
+    match tokio::time::timeout(JOIN_LOOKUP_TIMEOUT, lookup_server_record(&resolver, &host)).await {
+        Ok(Some((target, port))) => Ok((target.trim_end_matches('.').to_string(), port)),
+        _ => Ok((host, port)),
+    }
+}
+
+async fn lookup_server_record(resolver: &TokioAsyncResolver, host: &str) -> Option<(String, u16)> {
+    let query = format!("_minecraft._tcp.{}", host);
+    info!("[Server Address] Attempting SRV lookup for: {}", query);
+    let records = match resolver.srv_lookup(query.as_str()).await {
+        Ok(records) => records,
+        Err(e) => {
+            warn!("[Server Address] SRV lookup for '{}' failed: {}. Using the address as it is.", query, e);
+            return None;
+        }
+    };
+    let record = records.iter().min_by_key(|r| (r.priority(), std::cmp::Reverse(r.weight())))?;
+    let target = (record.target().to_utf8(), record.port());
+    info!("[Server Address] SRV lookup successful: Target = {}:{}", target.0, target.1);
+    Some(target)
+}
+
 // Function to perform the server ping
 pub async fn ping_server_status(address: &str) -> ServerPingInfo {
     info!("[Server Ping] Pinging server address: {}", address);
@@ -1584,36 +1644,9 @@ pub async fn ping_server_status(address: &str) -> ServerPingInfo {
     // Resolve the server (including SRV records)
     let resolver = TokioAsyncResolver::tokio(ResolverConfig::default(), ResolverOpts::default());
 
-    // SRV Lookup
-    let srv_query = format!("_minecraft._tcp.{}", host);
-    info!("[Server Ping] Attempting SRV lookup for: {}", srv_query);
-
-    let (target_host, target_port) = match resolver.srv_lookup(srv_query.as_str()).await {
-        Ok(srv) => {
-            if let Some(record) = srv
-                .iter()
-                .min_by_key(|r| (r.priority(), std::cmp::Reverse(r.weight())))
-            {
-                let srv_host = record.target().to_utf8();
-                let srv_port = record.port();
-                info!(
-                    "[Server Ping] SRV lookup successful: Target = {}:{}",
-                    srv_host, srv_port
-                );
-                (srv_host, srv_port)
-            } else {
-                info!("[Server Ping] SRV lookup for '{}' returned no records. Using parsed host/port.", srv_query);
-                (host.to_string(), port)
-            }
-        }
-        Err(e) => {
-            warn!(
-                "[Server Ping] SRV lookup for '{}' failed: {}. Falling back to parsed host/port.",
-                srv_query, e
-            );
-            (host.to_string(), port)
-        }
-    };
+    let (target_host, target_port) = lookup_server_record(&resolver, &host)
+        .await
+        .unwrap_or((host, port));
 
     // Resolve IP address
     let ip_lookup = resolver.lookup_ip(target_host.as_str()).await;
@@ -1754,6 +1787,19 @@ pub async fn fetch_skin_base64(skin_url: &str) -> Result<String> {
     Ok(BASE64.encode(&bytes))
 }
 
+pub async fn fetch_account_skin_base64(skin_url: &str) -> Result<String> {
+    let is_mojang_texture = skin_url
+        .split_once("://")
+        .is_some_and(|(_, address)| address.starts_with("textures.minecraft.net/texture/"));
+    let base64_data = if is_mojang_texture {
+        fetch_skin_base64(skin_url).await?
+    } else {
+        fetch_image_as_base64(skin_url).await?
+    };
+    ensure_minecraft_skin(&base64_data)?;
+    Ok(base64_data)
+}
+
 pub async fn fetch_skin_base64_for_uuid(uuid: &str) -> Result<(String, SkinModelVariant)> {
     use crate::minecraft::api::mc_api::MinecraftApiService;
     let lookup = normalize_uuid(uuid);
@@ -1849,6 +1895,34 @@ pub fn extract_skin_info_from_profile(
 /// # Returns
 /// Returns a Result containing the base64 encoded image data or an AppError
 pub async fn get_base64_from_skin_source(source: &SkinSource) -> Result<String> {
+    let base64_data = read_skin_source(source).await?;
+    ensure_minecraft_skin(&base64_data)?;
+    Ok(base64_data)
+}
+
+pub fn ensure_minecraft_skin(base64_data: &str) -> Result<()> {
+    let bytes = BASE64
+        .decode(base64_data)
+        .map_err(|_| AppError::InvalidSkinImage)?;
+    let png = || image::ImageReader::with_format(std::io::Cursor::new(&bytes), image::ImageFormat::Png);
+
+    let has_skin_size = matches!(png().into_dimensions(), Ok((64, 32 | 64)));
+    if !has_skin_size || png().decode().is_err() {
+        return Err(AppError::InvalidSkinImage);
+    }
+    Ok(())
+}
+
+pub fn skin_pixels(base64_data: &str) -> Option<image::RgbaImage> {
+    let bytes = BASE64.decode(base64_data).ok()?;
+    let mut pixels = image::load_from_memory_with_format(&bytes, image::ImageFormat::Png).ok()?.to_rgba8();
+    for pixel in pixels.pixels_mut().filter(|pixel| pixel[3] == 0) {
+        *pixel = image::Rgba([0; 4]);
+    }
+    Some(pixels)
+}
+
+async fn read_skin_source(source: &SkinSource) -> Result<String> {
     match source {
         SkinSource::Profile(profile_data) => {
             debug!(

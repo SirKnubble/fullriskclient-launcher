@@ -1,6 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
+import { useNavigate } from "react-router-dom";
 import type React from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
@@ -334,6 +335,7 @@ function getServerPerformance(
 }
 
 export function ServersTab() {
+  const navigate = useNavigate();
   const [servers, setServers] = useState<CustomServer[]>([]);
   const [limit, setLimit] = useState(0);
   const [baseUrl, setBaseUrl] = useState("fullrisk.net");
@@ -1043,6 +1045,8 @@ export function ServersTab() {
             onClose={() => {
               if (hasAcceptedSafetyInfo) {
                 setSafetyInfoOpen(false);
+              } else {
+                navigate("/play");
               }
             }}
             onAccept={acceptSafetyInfo}
@@ -1568,7 +1572,6 @@ function CustomServerCard({
         items={contextMenuItems}
         onClose={() => setMenuOpen(false)}
         triggerButtonRef={menuButtonRef}
-        positionMode="fixed"
       />
     </article>
   );
@@ -2327,7 +2330,7 @@ function ServerSafetyInfoModalV2({
 
   return (
     <Modal
-      onClose={forced ? () => undefined : onClose}
+      onClose={onClose}
       title="server info"
       width="lg"
       contentClassName="space-y-5 px-7 py-6"

@@ -1,4 +1,6 @@
+use crate::friends::chat::ChatSummary;
 use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
 use uuid::Uuid;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -12,13 +14,7 @@ pub enum OnlineState {
 }
 
 impl OnlineState {
-    pub fn is_online(&self) -> bool {
-        matches!(self, Self::Online | Self::Afk | Self::Busy)
-    }
 
-    pub fn is_active(&self) -> bool {
-        !matches!(self, Self::Offline | Self::Afk)
-    }
 }
 
 impl Default for OnlineState {
@@ -134,11 +130,20 @@ pub struct FriendsUser {
 }
 
 impl FriendsUser {
-    pub fn from_api(api: ApiFriendsUser, username: String) -> Self {
+    pub fn as_offline(&self) -> Self {
+        Self { state: OnlineState::Offline, server: None, ..self.clone() }
+    }
+
+    pub fn from_api(api: ApiFriendsUser, username: String, launcher_is_live: bool) -> Self {
+        let state = match (api.state, api.last_active_state) {
+            (OnlineState::Offline, OnlineState::Invisible) => OnlineState::Invisible,
+            (OnlineState::Offline, _) if launcher_is_live => OnlineState::Online,
+            (state, _) => state,
+        };
         Self {
             uuid: api.user_id,
             username,
-            state: api.state,
+            state,
             server: api.server,
             privacy: api.privacy,
         }
@@ -151,18 +156,92 @@ pub struct FriendsFriendUser {
     pub uuid: Uuid,
     pub username: String,
     pub state: OnlineState,
+    #[serde(default)]
+    pub clients: Vec<String>,
     pub server: Option<String>,
     pub ping_enabled: bool,
+    pub last_seen_at: Option<i64>,
+    pub rank: Option<String>,
+    pub norisk_plus: bool,
+    pub login_streak: Option<LoginStreak>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StoredFriends {
+    pub account: Uuid,
+    pub user: Option<FriendsUser>,
+    pub friends: Vec<FriendsFriendUser>,
+    pub chats: Vec<ChatSummary>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FriendClients {
+    pub user_id: Uuid,
+    #[serde(default)]
+    pub clients: Vec<String>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+pub struct FriendsPresence {
+    pub friends: Vec<FriendClients>,
+}
+
+impl FriendsFriendUser {
+    pub fn as_offline(&self) -> Self {
+        Self { state: OnlineState::Offline, clients: Vec::new(), server: None, ..self.clone() }
+    }
+}
+
+impl FriendsPresence {
+    pub fn add_to(self, friends: &mut [FriendsFriendUser]) {
+        let mut clients: HashMap<Uuid, Vec<String>> =
+            self.friends.into_iter().map(|friend| (friend.user_id, friend.clients)).collect();
+        for friend in friends {
+            friend.clients = clients.remove(&friend.uuid).unwrap_or_default();
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LoginStreak {
+    #[serde(default)]
+    pub days: u32,
+    #[serde(default)]
+    pub max_days: u32,
+    #[serde(default)]
+    pub last_day: Option<String>,
+}
+
+fn parse_last_seen(value: &str) -> Option<i64> {
+    if let Ok(at) = chrono::DateTime::parse_from_rfc3339(value) {
+        return Some(at.timestamp_millis());
+    }
+    value
+        .parse::<chrono::NaiveDateTime>()
+        .ok()
+        .map(|at| at.and_utc().timestamp_millis())
 }
 
 impl From<ApiFriendsFriendUser> for FriendsFriendUser {
     fn from(api: ApiFriendsFriendUser) -> Self {
+        let norisk_plus = api.norisk_user.is_norisk_plus();
         Self {
             uuid: api.norisk_user.uuid,
             username: api.norisk_user.ign,
             state: api.online_state,
+            clients: Vec::new(),
             server: api.server,
             ping_enabled: api.other_user.has_ping_notification,
+            last_seen_at: api.norisk_user.last_seen.as_deref().and_then(parse_last_seen),
+            rank: api.norisk_user.rank,
+            norisk_plus,
+            login_streak: api
+                .norisk_user
+                .login_streak
+                .and_then(|value| serde_json::from_value(value).ok()),
         }
     }
 }
@@ -205,112 +284,6 @@ impl From<ApiFriendsFriendRequestResponse> for FriendRequestWithUsers {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "UPPERCASE")]
-pub enum MessageStatus {
-    Sent,
-    Received,
-    Read,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ChatParticipant {
-    pub user_id: Uuid,
-    pub joined_at: i64,
-    #[serde(default)]
-    pub role: Option<String>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct Chat {
-    #[serde(rename = "_id")]
-    pub id: String,
-    pub participants: Vec<ChatParticipant>,
-    #[serde(rename = "type", default)]
-    pub chat_type: Option<String>,
-    #[serde(default)]
-    pub name: Option<String>,
-    #[serde(default)]
-    pub timestamp: Option<i64>,
-    #[serde(default)]
-    pub group_avatar_url: Option<String>,
-    #[serde(default)]
-    pub unread_messages: Option<u32>,
-    #[serde(default)]
-    pub latest_message: Option<Box<ChatMessage>>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ChatMessageReaction {
-    pub emoji: String,
-    pub reactor: Uuid,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ChatMessage {
-    #[serde(rename = "_id")]
-    pub id: String,
-    pub chat_id: String,
-    #[serde(rename = "senderId")]
-    pub sender: Uuid,
-    pub content: String,
-    #[serde(default)]
-    pub relates_to: Option<String>,
-    #[serde(default)]
-    pub created_at: Option<i64>,
-    #[serde(default)]
-    pub sent_at: Option<i64>,
-    #[serde(default)]
-    pub received_at: Option<i64>,
-    #[serde(default)]
-    pub read_at: Option<i64>,
-    #[serde(default)]
-    pub edited_at: Option<i64>,
-    #[serde(default)]
-    pub deleted_at: Option<i64>,
-    #[serde(default)]
-    pub reactions: Vec<ChatMessageReaction>,
-    #[serde(default)]
-    pub timestamp: Option<i64>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ComputedChat {
-    #[serde(rename = "_id")]
-    pub id: String,
-    pub participants: Vec<ChatParticipant>,
-    #[serde(rename = "type", default)]
-    pub chat_type: Option<String>,
-    #[serde(default)]
-    pub name: Option<String>,
-    #[serde(default)]
-    pub timestamp: Option<i64>,
-    #[serde(default)]
-    pub group_avatar_url: Option<String>,
-    #[serde(default)]
-    pub unread_messages: u32,
-    #[serde(default)]
-    pub latest_message: Option<ChatMessage>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct CreateChatMessageRequest {
-    pub content: String,
-    pub relates_to: Option<String>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct EditChatMessageRequest {
-    pub content: String,
-}
-
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct OnlineStateChangeEvent {
@@ -331,19 +304,4 @@ pub struct FriendOnlineEvent {
     pub uuid: Uuid,
     pub username: String,
     pub server: Option<String>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct MessageReceivedEvent {
-    pub chat_id: String,
-    pub message: ChatMessage,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct UserTypingEvent {
-    pub chat_id: String,
-    pub user_uuid: Uuid,
-    pub username: String,
 }

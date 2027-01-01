@@ -1,8 +1,6 @@
-"use client";
-
 import React, { useEffect, useState } from "react";
 import { cn } from "../../lib/utils";
-import { useThemeStore } from "../../store/useThemeStore";
+import { useTranslation } from "react-i18next";
 
 const FALLBACK_SKIN_URL = "/skins/default_steve_full.png";
 
@@ -27,9 +25,8 @@ export function SkinViewer({
   className,
   style,
 }: SkinViewerProps) {
+  const { t } = useTranslation();
   const [hasError, setHasError] = useState(false);
-  const uiStylePreset = useThemeStore((state) => state.uiStylePreset);
-  const isFullRiskStyle = uiStylePreset === "fullrisk";
 
   // Reset error state if skinUrl changes, to allow retrying if a new valid URL is provided
   useEffect(() => {
@@ -49,7 +46,7 @@ export function SkinViewer({
     return (
       <img
         src={fallbackUrl}
-        alt={playerName ? `${playerName}'s Skin` : "Minecraft Skin"}
+        alt={playerName ? t("skins.skin_of_named", { name: playerName }) : t("skins.minecraft_skin")}
         width={width}
         height={height}
         className={cn("object-contain rounded-md select-none", className)}
@@ -67,14 +64,13 @@ export function SkinViewer({
   return (
     <img
       src={skinUrl}
-      alt={playerName ? `${playerName}'s Skin` : "Minecraft Skin"}
+      alt={playerName ? t("skins.skin_of_named", { name: playerName }) : t("skins.minecraft_skin")}
       width={width}
       height={height}
       className={cn("object-contain rounded-md select-none", className)}
       style={{
         imageRendering: "pixelated",
         userSelect: "none",
-        transform: isFullRiskStyle ? "translateY(10px)" : undefined,
         ...fillStyle,
         ...style,
       }}

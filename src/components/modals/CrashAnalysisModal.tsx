@@ -1,6 +1,3 @@
-"use client";
-
-import type React from "react";
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Icon } from "@iconify/react";
@@ -11,38 +8,27 @@ import { useProfileLaunch } from "../../hooks/useProfileLaunch";
 import { Modal } from "../ui/Modal";
 import { Button } from "../ui/buttons/Button";
 import type { CrashAction, CrashCheckResult } from "../../types/crash-analysis";
-import {
-  applyCrashFix,
-  revertCrashFix,
-  type AppliedFix,
-} from "../../services/crash-fix-service";
+import { applyCrashFix, revertCrashFix, type AppliedFix } from "../../services/crash-fix-service";
 import { useAppDragDropStore } from "../../store/appStore";
 import { ContentType } from "../../types/content";
 import { logError } from "../../utils/logging-utils";
-import {
-  actionColor,
-  actionIcon,
-  actionLabel,
-  actionVariant,
-  look,
-  statusMessageText,
-  summaryText,
-} from "./crash-analysis-presenter";
+import { CrashMemoryFix } from "./CrashMemoryFix";
+import { actionColor, actionIcon, actionInstead, actionLabel, actionVariant, look, skippedText, statusMessageText, summaryText } from "./crash-analysis-presenter";
 
 interface Props {
   result: CrashCheckResult;
+  logUrl: string;
   profileId?: string; // present => real apply on this profile; absent (debug preview) => local toggle
   onClose: () => void;
 }
 
-export function CrashAnalysisModal({ result, profileId, onClose }: Props) {
+export function CrashAnalysisModal({ result, logUrl, profileId, onClose }: Props) {
   const { t } = useTranslation();
   const [showDetails, setShowDetails] = useState(false);
   // index -> revert token (null = local-only toggle). Presence = applied.
-  const [applied, setApplied] = useState<Map<number, AppliedFix | null>>(
-    new Map(),
-  );
+  const [applied, setApplied] = useState<Map<number, AppliedFix | null>>(new Map());
   const [busy, setBusy] = useState<Set<number>>(new Set());
+  const [actions, setActions] = useState<CrashAction[]>(result.actions);
   const l = look(result);
 
   const setBusyFlag = (i: number, on: boolean) =>
@@ -63,11 +49,7 @@ export function CrashAnalysisModal({ result, profileId, onClose }: Props) {
   };
 
   // apply on first click, undo on second. With a profileId -> Rust command; without -> local toggle.
-  const onAction = async (
-    a: CrashAction,
-    i: number,
-    direction?: "upgrade" | "downgrade",
-  ) => {
+  const onAction = async (a: CrashAction, i: number, direction?: "upgrade" | "downgrade") => {
     if (busy.has(i)) return;
 
     if (applied.has(i)) {
@@ -83,9 +65,7 @@ export function CrashAnalysisModal({ result, profileId, onClose }: Props) {
           n.delete(i);
           return n;
         });
-        toast(t("crash_analysis.toast.reverted", { target: a.target }), {
-          icon: "↩️",
-        });
+        toast(t("crash_analysis.toast.reverted", { target: a.target }), { icon: "↩️" });
       } catch (e) {
         logError(`Crash-fix revert failed: ${e}`);
         toast.error(t("crash_analysis.toast.apply_error"));
@@ -103,14 +83,11 @@ export function CrashAnalysisModal({ result, profileId, onClose }: Props) {
 
     setBusyFlag(i, true);
     try {
-      const outcome = await applyCrashFix(
-        profileId,
-        direction ? { ...a, direction } : a,
-      );
+      const outcome = await applyCrashFix(profileId, direction ? { ...a, direction } : a);
       if (outcome.status === "skipped") {
-        toast(t("crash_analysis.toast.not_found", { target: outcome.reason }), {
-          icon: "⚠️",
-        });
+        outcome.mods.forEach((skipped) => toast(skippedText(skipped, t), { icon: "⚠️", duration: 6000 }));
+        const instead = actionInstead(a, outcome.mods, actions);
+        if (instead) setActions((p) => p.map((action, index) => (index === i ? instead : action)));
       } else {
         setApplied((p) => new Map(p).set(i, outcome.fix));
         refreshMods();
@@ -135,7 +112,7 @@ export function CrashAnalysisModal({ result, profileId, onClose }: Props) {
     onClose();
   };
 
-  const hasActions = result.actions.length > 0;
+  const hasActions = actions.length > 0;
   const summary = summaryText(result, t);
   const statusMsg = statusMessageText(result, t);
 
@@ -186,14 +163,9 @@ export function CrashAnalysisModal({ result, profileId, onClose }: Props) {
         {/* authored workaround text from the wiki entry */}
         {result.workaround && (
           <div className="flex items-start gap-2 rounded-lg border border-white/10 bg-white/[0.03] px-3 py-2.5">
-            <Icon
-              icon="solar:adhesive-plaster-bold"
-              className="w-5 h-5 shrink-0 mt-0.5 text-amber-400"
-            />
+            <Icon icon="solar:adhesive-plaster-bold" className="w-5 h-5 shrink-0 mt-0.5 text-amber-400" />
             <p className="font-minecraft text-base text-white/85 leading-snug">
-              <span className="text-white/45">
-                {t("crash_analysis.workaround_label")}:{" "}
-              </span>
+              <span className="text-white/45">{t("crash_analysis.workaround_label")}: </span>
               {result.workaround}
             </p>
           </div>
@@ -204,35 +176,20 @@ export function CrashAnalysisModal({ result, profileId, onClose }: Props) {
           <div>
             <p className="px-1 pb-1.5 text-sm font-minecraft text-white/40">{t("crash_analysis.fixes_heading")}</p>
             <div className="rounded-lg border border-white/10 bg-black/20 divide-y divide-white/5 overflow-hidden">
-              {result.actions.map((a, i) => {
+              {actions.map((a, i) => {
                 const isApplied = applied.has(i);
                 const isBusy = busy.has(i);
                 const isConflict = a.type === "resolve_conflict";
-                const badgeColor = isApplied
-                  ? "#22c55e"
-                  : actionColor(a, l.color);
+                const badgeColor = isApplied ? "#22c55e" : actionColor(a, l.color);
                 return (
-                  <div
-                    key={i}
-                    className="group flex items-center gap-3 px-3 py-2.5 transition-colors hover:bg-white/[0.04]"
-                  >
+                  <div key={i} className="group flex items-center gap-3 px-3 py-2.5 transition-colors hover:bg-white/[0.04]">
                     <span
                       className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full transition-colors"
-                      style={{
-                        backgroundColor: `${badgeColor}24`,
-                        color: badgeColor,
-                      }}
+                      style={{ backgroundColor: `${badgeColor}24`, color: badgeColor }}
                     >
-                      <Icon
-                        icon={
-                          isApplied ? "solar:check-circle-bold" : actionIcon(a)
-                        }
-                        className="w-4 h-4"
-                      />
+                      <Icon icon={isApplied ? "solar:check-circle-bold" : actionIcon(a)} className="w-4 h-4" />
                     </span>
-                    <span
-                      className={`flex-1 font-minecraft text-base ${isApplied ? "text-white/45 line-through" : "text-white/90"}`}
-                    >
+                    <span className={`flex-1 font-minecraft text-base ${isApplied ? "text-white/45 line-through" : "text-white/90"}`}>
                       {actionLabel(a, t)}
                     </span>
                     {isConflict && !isApplied ? (
@@ -282,6 +239,8 @@ export function CrashAnalysisModal({ result, profileId, onClose }: Props) {
           </div>
         )}
 
+        {profileId && result.memoryFull && <CrashMemoryFix profileId={profileId} full={result.memoryFull} />}
+
         {(statusMsg || result.issueUrl) && (
           <p className="text-base font-minecraft text-gray-300 px-1">
             {statusMsg}
@@ -303,7 +262,7 @@ export function CrashAnalysisModal({ result, profileId, onClose }: Props) {
 
         {!hasActions && (
           <div className="flex flex-wrap gap-3">
-            <LogLinks logId={result.logId} openTextKey="crash_analysis.open_crash_log" />
+            <LogLinks url={logUrl} openTextKey="crash_analysis.open_crash_log" />
           </div>
         )}
 
@@ -319,37 +278,13 @@ export function CrashAnalysisModal({ result, profileId, onClose }: Props) {
 
           {showDetails && (
             <div className="mt-2 rounded-lg border border-white/10 bg-black/20 divide-y divide-white/5">
-              <Fact
-                label={t("crash_analysis.fact.feature")}
-                value={result.module ?? null}
-              />
-              <Fact
-                label={t("crash_analysis.fact.where")}
-                value={result.blamer}
-              />
-              <Fact
-                label={t("crash_analysis.fact.cause")}
-                value={result.rootCause}
-              />
-              <Fact
-                label={t("crash_analysis.fact.mod")}
-                value={result.culpritMods.join(", ") || null}
-              />
-              <Fact
-                label={t("crash_analysis.fact.type")}
-                value={result.classification}
-              />
+              <Fact label={t("crash_analysis.fact.feature")} value={result.module ?? null} />
+              <Fact label={t("crash_analysis.fact.where")} value={result.blamer} />
+              <Fact label={t("crash_analysis.fact.cause")} value={result.rootCause} />
+              <Fact label={t("crash_analysis.fact.mod")} value={result.culpritMods.join(", ") || null} />
+              <Fact label={t("crash_analysis.fact.type")} value={result.classification} />
               <div className="flex flex-wrap gap-2 p-3">
-                <LogLinks logId={result.logId} openTextKey="crash_analysis.open_log" />
-                {result.wikiUrl && (
-                  <LinkRow
-                    icon="solar:book-2-linear"
-                    text={t("crash_analysis.wiki_entry")}
-                    onClick={() =>
-                      openExternalUrl(result.wikiUrl!).catch(() => {})
-                    }
-                  />
-                )}
+                <LogLinks url={logUrl} openTextKey="crash_analysis.open_log" />
               </div>
             </div>
           )}
@@ -369,9 +304,8 @@ function Fact({ label, value }: { label: string; value: string | null }) {
   );
 }
 
-function LogLinks({ logId, openTextKey }: { logId: string; openTextKey: string }) {
+function LogLinks({ url, openTextKey }: { url: string; openTextKey: string }) {
   const { t } = useTranslation();
-  const url = `https://mclo.gs/${logId}`;
   const copy = () =>
     writeText(url)
       .then(() => toast.success(t("crash_analysis.toast.link_copied")))
@@ -384,15 +318,7 @@ function LogLinks({ logId, openTextKey }: { logId: string; openTextKey: string }
   );
 }
 
-function LinkRow({
-  icon,
-  text,
-  onClick,
-}: {
-  icon: string;
-  text: string;
-  onClick: () => void;
-}) {
+function LinkRow({ icon, text, onClick }: { icon: string; text: string; onClick: () => void }) {
   return (
     <button
       onClick={onClick}

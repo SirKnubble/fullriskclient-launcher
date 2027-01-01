@@ -1,50 +1,16 @@
 use crate::config::HTTP_CONNECT_TIMEOUT;
 use crate::error::{AppError, Result as AppResult};
-use log::{debug, error, info, trace, warn};
+use crate::utils::flathub;
+use log::{debug, error, info, trace};
 use serde::Serialize;
 use std::sync::Mutex;
 use std::time::Instant;
 use tauri::{AppHandle, Emitter, WebviewUrl, WebviewWindow, WebviewWindowBuilder};
+use tauri::utils::{config::BundleType, platform::bundle_type};
 use tauri_plugin_updater::UpdaterExt;
 use tokio::time::{sleep, Duration};
 
 const UPDATE_CHECK_TIMEOUT: Duration = Duration::from_secs(20);
-const DEFAULT_STABLE_UPDATE_ENDPOINT: &str = "https://fullrisk.net/api/v1/launcher/releases-v2";
-const DEFAULT_BETA_UPDATE_ENDPOINT: &str = "https://fullrisk.net/api/v1/launcher/releases-v2-beta";
-
-fn update_endpoint_base(is_beta_channel: bool) -> String {
-    let env_key = if is_beta_channel {
-        "FULLRISK_BETA_UPDATE_ENDPOINT"
-    } else {
-        "FULLRISK_UPDATE_ENDPOINT"
-    };
-    std::env::var(env_key)
-        .ok()
-        .filter(|value| !value.trim().is_empty())
-        .unwrap_or_else(|| {
-            if is_beta_channel {
-                DEFAULT_BETA_UPDATE_ENDPOINT.to_string()
-            } else {
-                DEFAULT_STABLE_UPDATE_ENDPOINT.to_string()
-            }
-        })
-}
-
-fn update_endpoint_template(is_beta_channel: bool) -> String {
-    let base_repo_url = update_endpoint_base(is_beta_channel);
-    let mut platform_specific_target = "{{target}}".to_string();
-
-    if cfg!(target_os = "linux") && std::env::var("APPIMAGE").is_err() {
-        platform_specific_target = "debian".to_string();
-    }
-
-    format!(
-        "{}/{}/{{{{arch}}}}/{{{{current_version}}}}",
-        base_repo_url.trim_end_matches('/'),
-        platform_specific_target
-    )
-}
-
 const UPDATE_CHECK_CACHE_TTL: Duration = Duration::from_secs(60);
 
 struct CachedUpdateCheck {
@@ -95,7 +61,65 @@ pub fn is_flatpak() -> bool {
     is_flatpak
 }
 
-/// Checks if an update is available and returns detailed information including the updater instance.
+const DEFAULT_TARGET: &str = "{{target}}";
+
+pub fn linux_update_target(is_appimage: bool, bundle: Option<BundleType>) -> Option<&'static str> {
+    match bundle {
+        _ if is_appimage => Some(DEFAULT_TARGET),
+        Some(BundleType::Deb) => Some("debian"),
+        Some(BundleType::Rpm) => Some("rpm"),
+        _ => None,
+    }
+}
+
+fn update_target() -> Option<&'static str> {
+    if cfg!(target_os = "linux") {
+        linux_update_target(std::env::var_os("APPIMAGE").is_some(), bundle_type())
+    } else {
+        Some(DEFAULT_TARGET)
+    }
+}
+
+pub fn can_self_update() -> bool {
+    update_target().is_some()
+}
+
+pub fn build_updater(
+    app_handle: &AppHandle,
+    is_beta_channel: bool,
+) -> AppResult<tauri_plugin_updater::Updater> {
+    let base_repo_url = format!(
+        "https://api.{}/api/v1/launcher/releases-v2",
+        crate::utils::api_base::hosted_domain(is_beta_channel, None)
+    );
+
+    let platform_specific_target = update_target().ok_or_else(|| {
+        AppError::Other("This installation is updated by its package manager".to_string())
+    })?;
+    info!("Updater uses target {}", platform_specific_target);
+
+    let update_url_str = std::env::var("NRC_UPDATE_ENDPOINT").unwrap_or_else(|_| {
+        format!(
+            "{}/{}/{{{{arch}}}}/{{{{current_version}}}}",
+            base_repo_url, platform_specific_target
+        )
+    });
+
+    trace!("Using update endpoint template: {}", update_url_str);
+
+    let update_url = update_url_str.parse()
+        .map_err(|e| AppError::Other(format!("Failed to parse update URL '{}': {}", update_url_str, e)))?;
+
+    app_handle
+        .updater_builder()
+        .configure_client(|c| c.connect_timeout(HTTP_CONNECT_TIMEOUT))
+        .endpoints(vec![update_url])
+        .map_err(|e| AppError::Other(format!("Failed to set updater endpoints: {}", e)))?
+        .build()
+        .map_err(|e| AppError::Other(format!("Failed to build updater: {}", e)))
+}
+
+/// Checks if an update is available and returns detailed information including the pending update.
 /// This version provides all necessary information to proceed with download/installation without redundancy.
 ///
 /// # Arguments
@@ -105,7 +129,7 @@ pub fn is_flatpak() -> bool {
 ///
 /// # Returns
 ///
-/// * `Result<Option<UpdateCheckResult>>` - Detailed update information with updater instance, or None if up to date.
+/// * `Result<Option<UpdateCheckResult>>` - Detailed update information with the pending update, or None if up to date.
 pub async fn check_update_available_detailed(
     app_handle: &AppHandle,
     is_beta_channel: bool,
@@ -118,25 +142,12 @@ pub async fn check_update_available_detailed(
         current_version, channel
     );
 
-    let update_url_str = update_endpoint_template(is_beta_channel);
+    if !can_self_update() {
+        info!("Update check skipped: the package manager updates this installation");
+        return Ok(None);
+    }
 
-    trace!("Using update endpoint template: {}", update_url_str);
-
-    let update_url = update_url_str.parse().map_err(|e| {
-        AppError::Other(format!(
-            "Failed to parse update URL '{}': {}",
-            update_url_str, e
-        ))
-    })?;
-
-    let updater_builder = app_handle.updater_builder()
-        .configure_client(|c| c.connect_timeout(HTTP_CONNECT_TIMEOUT))
-        .endpoints(vec![update_url])
-        .map_err(|e| AppError::Other(format!("Failed to set updater endpoints: {}", e)))?;
-
-    let updater = updater_builder
-        .build()
-        .map_err(|e| AppError::Other(format!("Failed to build updater: {}", e)))?;
+    let updater = build_updater(app_handle, is_beta_channel)?;
 
     trace!("Updater built successfully. Checking for updates...");
 
@@ -155,7 +166,7 @@ pub async fn check_update_available_detailed(
                 version: update.version.clone(),
                 date: update.date.map(|d| format!("{}", d)),
                 body: update.body.clone(),
-                download_url: None, // TODO: Convert update.download_url to String
+                from_store: false,
             };
 
             info!(
@@ -169,7 +180,6 @@ pub async fn check_update_available_detailed(
 
             let result = UpdateCheckResult {
                 update_info,
-                updater,
                 update,
             };
 
@@ -212,6 +222,11 @@ pub async fn check_update_available(
         debug!("Update check: serving cached result");
         return Ok(cached);
     }
+    if is_flatpak() {
+        let found = flathub::find_update(&app_handle.package_info().version).await?;
+        remember_update_check(is_beta_channel, found.clone());
+        return Ok(found);
+    }
     // Use the detailed version but only return the UpdateInfo part
     match check_update_available_detailed(app_handle, is_beta_channel).await? {
         Some(result) => Ok(Some(result.update_info)),
@@ -235,13 +250,12 @@ pub struct UpdateInfo {
     pub version: String,
     pub date: Option<String>,
     pub body: Option<String>,
-    pub download_url: Option<String>,
+    pub from_store: bool,
 }
 
-// Structure to hold update information along with the updater instance
+// Structure to hold update information along with the pending update
 pub struct UpdateCheckResult {
     pub update_info: UpdateInfo,
-    pub updater: tauri_plugin_updater::Updater,
     pub update: tauri_plugin_updater::Update,
 }
 
@@ -273,7 +287,7 @@ pub fn emit_status(
 /// # Returns
 ///
 /// * `Result<WebviewWindow>` - The created Tauri webview window instance or an error.
-pub async fn create_updater_window(app_handle: &AppHandle) -> tauri::Result<WebviewWindow> {
+pub fn create_updater_window(app_handle: &AppHandle) -> tauri::Result<WebviewWindow> {
     trace!("Creating updater window...");
     let window = WebviewWindowBuilder::new(
         app_handle,
@@ -309,15 +323,21 @@ pub async fn download_and_install_update(
     app_handle: &AppHandle,
     is_beta_channel: bool,
 ) -> AppResult<()> {
+    if is_flatpak() {
+        return flathub::open_store_page(app_handle).await;
+    }
+
     info!("Starting manual update download and installation process...");
+
+    if let Some(pending) = crate::utils::background_updater::take_pending() {
+        info!("Installing the already downloaded update {}", pending.update.version);
+        return install_and_restart(&pending.update, &pending.bytes, app_handle);
+    }
 
     // Check for available updates with detailed information
     match check_update_available_detailed(app_handle, is_beta_channel).await? {
         Some(update_check_result) => {
-            info!(
-                "Update available: {}. Proceeding with download...",
-                update_check_result.update_info.version
-            );
+            info!("Update available: {}. Proceeding with download...", update_check_result.update_info.version);
 
             // Use the update object directly from the check result
             handle_update(update_check_result.update, app_handle.clone()).await
@@ -417,178 +437,44 @@ async fn handle_update(
     }
     // --- End Debug Delay ---
 
+    install_and_restart(&update, &bytes, &app_handle)
+}
+
+pub fn install_and_restart(
+    update: &tauri_plugin_updater::Update,
+    bytes: &[u8],
+    app_handle: &AppHandle,
+) -> AppResult<()> {
     info!("Starting update installation...");
+    emit_status(
+        app_handle,
+        "installing",
+        format!("Installing update {}...", update.version),
+        None,
+    );
     update.install(bytes).map_err(|e| {
         error!("Update installation failed: {}", e);
         AppError::Other(format!("Updater install error: {}", e))
     })?;
 
-    // Emit final statuses after successful install (or after download if install is commented out)
     emit_status(
-        &app_handle,
+        app_handle,
         "installing",
         "Installation complete.".to_string(),
         None,
     );
     emit_status(
-        &app_handle,
+        app_handle,
         "finished",
         "Update installed successfully!".to_string(),
         None,
     );
 
-    info!("Attempting to restart the application after update installation...");
-    app_handle.restart();
-
-    Ok(())
-}
-
-/// Prüft auf Anwendungsupdates für den spezifizierten Kanal.
-///
-/// # Arguments
-///
-/// * `app_handle` - The Tauri AppHandle.
-/// * `is_beta_channel` - `true` to check the beta channel, `false` for stable.
-/// * `updater_window` - An optional WebviewWindow handle to show the updater window.
-pub async fn check_for_updates(
-    app_handle: AppHandle,
-    is_beta_channel: bool,
-    updater_window: Option<WebviewWindow>,
-) {
-    let current_version = app_handle.package_info().version.to_string();
-    let channel = if is_beta_channel { "Beta" } else { "Stable" };
-    let final_status: String;
-    let final_message: String;
-
-    info!(
-        "Checking for updates (Current: {}). Channel: {}",
-        current_version, channel
-    );
-    emit_status(
-        &app_handle,
-        "checking",
-        format!("Checking for {} updates...", channel),
-        None,
-    );
-
-    let update_url_str = update_endpoint_template(is_beta_channel);
-
-    info!("Using update endpoint template: {}", update_url_str);
-
-    let update_url = match update_url_str.parse() {
-        Ok(url) => url,
-        Err(e) => {
-            error!("Failed to parse update URL '{}': {}", update_url_str, e);
-            final_status = "error".to_string();
-            final_message = format!("Failed to parse update URL: {}", e);
-            emit_status(&app_handle, &final_status, final_message.clone(), None);
-            emit_status(&app_handle, "close", final_message.clone(), None);
-            return;
-        }
-    };
-
-    let updater_result = app_handle
-        .updater_builder()
-        .configure_client(|c| c.connect_timeout(HTTP_CONNECT_TIMEOUT))
-        .endpoints(vec![update_url]);
-
-    let updater = match updater_result {
-        Ok(builder) => match builder.build() {
-            Ok(updater) => updater,
-            Err(e) => {
-                error!("Failed to build updater: {}", e);
-                final_status = "error".to_string();
-                final_message = format!("Failed to build updater: {}", e);
-                emit_status(&app_handle, &final_status, final_message.clone(), None);
-                emit_status(&app_handle, "close", final_message.clone(), None);
-                return;
-            }
-        },
-        Err(e) => {
-            error!("Failed to set updater endpoints: {}", e);
-            final_status = "error".to_string();
-            final_message = format!("Failed to set updater endpoints: {}", e);
-            emit_status(&app_handle, &final_status, final_message.clone(), None);
-            emit_status(&app_handle, "close", final_message.clone(), None);
-            return;
-        }
-    };
-
-    info!("Updater built successfully. Checking for updates...");
-
-    let check_result = match tokio::time::timeout(UPDATE_CHECK_TIMEOUT, updater.check()).await {
-        Ok(result) => result,
-        Err(_) => {
-            warn!(
-                "Update check for {} channel timed out after {:?}. Continuing without updating.",
-                channel, UPDATE_CHECK_TIMEOUT
-            );
-            emit_status(
-                &app_handle,
-                "close",
-                "Update check timed out. Starting without update.".to_string(),
-                None,
-            );
-            return;
-        }
-    };
-
-    match check_result {
-        Ok(Some(update)) => {
-            let update_version = update.version.clone();
-            info!(
-                "Update available: Version {}, Released: {:?}, Body:\n{}",
-                update.version,
-                update.date,
-                update.body.as_deref().unwrap_or_default()
-            );
-
-            if let Some(win) = &updater_window {
-                info!("Update found. Showing updater window...");
-                if let Err(e) = win.show() {
-                    error!("Failed to show updater window: {}", e);
-                }
-            } else {
-                warn!("Update found, but no updater window handle available to show.");
-            }
-
-            emit_status(
-                &app_handle,
-                "pending",
-                format!("Update {} found!", update_version),
-                None,
-            );
-
-            match handle_update(update, app_handle.clone()).await {
-                Ok(_) => {
-                    final_status = "finished".to_string();
-                    final_message = "Update successful.".to_string();
-                }
-                Err(e) => {
-                    final_status = "error".to_string();
-                    final_message = format!("Update download/install failed: {}", e);
-                    emit_status(&app_handle, &final_status, final_message.clone(), None);
-                }
-            }
-        }
-        Ok(None) => {
-            info!("No update available for the {} channel.", channel);
-            final_status = "uptodate".to_string();
-            final_message = "Application is up to date.".to_string();
-            emit_status(&app_handle, &final_status, final_message.clone(), None);
-        }
-        Err(e) => {
-            error!("Error during update check for {} channel: {}", channel, e);
-            final_status = "error".to_string();
-            final_message = format!("Update check error: {}", e);
-            emit_status(&app_handle, &final_status, final_message.clone(), None);
-        }
+    #[cfg(not(target_os = "windows"))]
+    {
+        info!("Attempting to restart the application (non-Windows)...");
+        app_handle.restart();
     }
 
-    //TODO: Remove this line when the updater is fully implemented
-    emit_status(&app_handle, "close", final_message.clone(), None);
-    trace!(
-        "Update check process fully completed (Status: {}). Final Message: {}",
-        final_status, final_message
-    );
+    Ok(())
 }

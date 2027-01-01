@@ -1,5 +1,3 @@
-﻿"use client";
-
 import { Icon } from "@iconify/react";
 import { useThemeStore } from "../../store/useThemeStore";
 
@@ -31,8 +29,7 @@ export interface GroupTabsProps {
   addButtonText?: string;
   /** Custom add button icon */
   addButtonIcon?: string;
-  /** Force compact styling regardless of global UI style preset */
-  forceCompact?: boolean;
+  vertical?: boolean;
 }
 
 export function GroupTabs({
@@ -44,12 +41,9 @@ export function GroupTabs({
   className = "",
   addButtonText = "ADD GROUP",
   addButtonIcon = "solar:add-circle-bold",
-  forceCompact = false,
+  vertical = false,
 }: GroupTabsProps) {
   const accentColor = useThemeStore((state) => state.accentColor);
-  const uiStylePreset = useThemeStore((state) => state.uiStylePreset);
-  const isFullRiskStyle = uiStylePreset === "fullrisk" && !forceCompact;
-  const isCompact = forceCompact;
 
   const handleGroupClick = (groupId: string) => {
     onGroupChange(groupId);
@@ -59,84 +53,55 @@ export function GroupTabs({
     onAddGroup?.();
   };
 
+  if (vertical) {
+    return (
+      <div className={className}>
+        <div className="flex flex-col">
+          {groups.map((group) => {
+            const active = activeGroup === group.id;
+            return (
+              <button
+                key={group.id}
+                onClick={() => handleGroupClick(group.id)}
+                className={`relative w-full flex items-center gap-2.5 pl-3 pr-2 py-1.5 rounded text-left font-minecraft text-sm uppercase tracking-wide transition-colors ${
+                  active ? "text-white bg-white/10" : "text-white/55 hover:text-white hover:bg-white/5"
+                }`}
+              >
+                <Icon icon={group.icon ?? "solar:folder-bold"} className="w-4 h-4 shrink-0" />
+                <span className="flex-1 truncate">{group.name}</span>
+                <span className="text-xs text-white/40 tabular-nums">{group.count}</span>
+              </button>
+            );
+          })}
+        </div>
+      </div>
+    );
+  }
+
   return (
     <div className={`mb-4 ${className}`}>
-      <div
-        className={
-          isCompact
-            ? "flex flex-col gap-1"
-            : isFullRiskStyle
-              ? "flex items-center gap-0 flex-wrap"
-              : "flex items-center gap-2 flex-wrap"
-        }
-      >
+      <div className="flex items-center gap-2 flex-wrap">
         {groups.map((group) => (
-          <div key={group.id} className="flex items-center">
-            <button
-              onClick={() => handleGroupClick(group.id)}
-              className={
-                isCompact
-                  ? `w-full border-l-2 px-4 py-1.5 text-left font-smallcaps text-base tracking-[0.14em] uppercase ${
-                      activeGroup === group.id
-                        ? "border-white text-white"
-                        : "border-transparent text-white/40 hover:text-white/75"
-                    }`
-                  : isFullRiskStyle
-                    ? "px-4 py-1 font-smallcaps text-[20px] transition-all duration-150 lowercase"
-                    : `px-3 py-1 rounded-lg font-smallcaps text-lg transition-all duration-200 flex items-center gap-2 border-2 ${
-                        activeGroup === group.id
-                          ? "text-white"
-                          : "text-white/70 bg-black/30 hover:bg-black/40 border-white/10 hover:border-white/20"
-                      }`
-              }
-              style={
-                isCompact
-                  ? {
-                      borderColor:
-                        activeGroup === group.id
-                          ? accentColor.value
-                          : undefined,
-                    }
-                  : isFullRiskStyle
-                    ? {
-                        color:
-                          activeGroup === group.id
-                            ? accentColor.value
-                            : "rgba(255,255,255,0.75)",
-                        textShadow:
-                          activeGroup === group.id
-                            ? "2px 2px rgba(0,0,0,0.9)"
-                            : undefined,
-                        transform:
-                          activeGroup === group.id ? "scaleX(1.12)" : undefined,
-                      }
-                    : {
-                        backgroundColor:
-                          activeGroup === group.id
-                            ? `${accentColor.value}20`
-                            : undefined,
-                        borderColor:
-                          activeGroup === group.id
-                            ? accentColor.value
-                            : undefined,
-                      }
-              }
-            >
-              {!isCompact && !isFullRiskStyle && group.icon && (
-                <Icon icon={group.icon} className="w-4 h-4" />
-              )}
-              <span className={isCompact ? "uppercase" : "lowercase"}>
-                {group.name}
-              </span>
-            </button>
-            {!isCompact && isFullRiskStyle && (
-              <span className="font-minecraft text-[20px] text-white/70 px-1">
-                |
-              </span>
+          <button
+            key={group.id}
+            onClick={() => handleGroupClick(group.id)}
+            className={`px-3 py-1 rounded-lg font-smallcaps text-lg transition-all duration-200 flex items-center gap-2 border-2 ${
+              activeGroup === group.id
+                ? 'text-white'
+                : 'text-white/70 bg-black/30 hover:bg-black/40 border-white/10 hover:border-white/20'
+            }`}
+            style={{
+              backgroundColor: activeGroup === group.id ? `${accentColor.value}20` : undefined,
+              borderColor: activeGroup === group.id ? accentColor.value : undefined,
+            }}
+          >
+            {group.icon && (
+              <Icon icon={group.icon} className="w-4 h-4" />
             )}
-          </div>
+            <span>{group.name}</span>
+          </button>
         ))}
-
+        
         {/* Add Group Button */}
         {showAddButton && (
           <button

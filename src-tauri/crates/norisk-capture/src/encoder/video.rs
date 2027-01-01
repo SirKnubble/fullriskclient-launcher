@@ -5,14 +5,9 @@ use norisk_ipc::ClipCodec;
 use super::hw::{av_error, HwFramePool, PoolFrame};
 use super::sw::{Downloader, SOFTWARE_FORMATS};
 
-pub const TIME_BASE_DEN: i32 = 90_000;
+pub use crate::av::TIME_BASE_DEN;
 
-pub const COLOR_PRIMARIES: ff::AVColorPrimaries = ff::AVColorPrimaries::AVCOL_PRI_BT709;
-pub const COLOR_TRANSFER: ff::AVColorTransferCharacteristic =
-    ff::AVColorTransferCharacteristic::AVCOL_TRC_BT709;
-pub const COLOR_SPACE: ff::AVColorSpace = ff::AVColorSpace::AVCOL_SPC_BT709;
-pub const COLOR_RANGE: ff::AVColorRange = ff::AVColorRange::AVCOL_RANGE_MPEG;
-pub const CHROMA_LOCATION: ff::AVChromaLocation = ff::AVChromaLocation::AVCHROMA_LOC_LEFT;
+pub use crate::av::{CHROMA_LOCATION, COLOR_PRIMARIES, COLOR_RANGE, COLOR_SPACE, COLOR_TRANSFER};
 
 #[derive(Debug, Clone, Copy)]
 pub struct EncoderSettings {
@@ -270,7 +265,7 @@ unsafe fn configure_common(
     }
 }
 
-fn b_frames_for(codec_name: &str) -> i32 {
+pub fn b_frames_for(codec_name: &str) -> i32 {
     let hardware = ["_nvenc", "_qsv"]
         .iter()
         .any(|suffix| codec_name.ends_with(suffix));
@@ -281,7 +276,7 @@ fn b_frames_for(codec_name: &str) -> i32 {
     }
 }
 
-fn tuning_for(codec_name: &str) -> &'static [(&'static str, &'static str)] {
+pub fn tuning_for(codec_name: &str) -> &'static [(&'static str, &'static str)] {
     match codec_name {
         name if name.ends_with("_nvenc") => &[
             ("preset", "p5"),
@@ -408,7 +403,7 @@ impl Drop for ContextGuard {
     }
 }
 
-fn gop_frames(settings: EncoderSettings) -> i32 {
+pub fn gop_frames(settings: EncoderSettings) -> i32 {
     let raw = (settings.gop_seconds * settings.fps as f32).round();
     (raw as i32).clamp(1, 600)
 }
@@ -420,46 +415,4 @@ fn gop_ticks(settings: EncoderSettings) -> i64 {
 
 fn averror_again() -> i32 {
     ff::AVERROR(ff::EAGAIN)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn amd_is_never_asked_to_look_ahead() {
-        for name in ["h264_amf", "hevc_amf", "av1_amf"] {
-            assert!(
-                !tuning_for(name).iter().any(|(key, _)| *key == "preanalysis"),
-                "{name} would stall once its lookahead queue fills"
-            );
-        }
-    }
-
-    #[test]
-    fn amds_h264_encoder_is_never_asked_for_b_frames() {
-        assert_eq!(b_frames_for("h264_amf"), 0);
-        assert_eq!(b_frames_for("hevc_amf"), 0);
-        assert_eq!(b_frames_for("h264_nvenc"), 2);
-        assert_eq!(b_frames_for("h264_qsv"), 2);
-        assert_eq!(b_frames_for("libx264"), 0);
-    }
-
-    #[test]
-    fn a_degenerate_gop_is_clamped_rather_than_zero() {
-        assert_eq!(
-            gop_frames(EncoderSettings {
-                gop_seconds: 0.0,
-                ..Default::default()
-            }),
-            1
-        );
-        assert_eq!(
-            gop_frames(EncoderSettings {
-                gop_seconds: 3600.0,
-                ..Default::default()
-            }),
-            600
-        );
-    }
 }

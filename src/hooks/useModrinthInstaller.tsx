@@ -79,7 +79,7 @@ export function useModrinthInstaller(
             file.hashes?.sha1,
             version.search_hit?.title || version.name,
             version.version_number,
-            projectType,
+            [projectType],
           );
         }
 
@@ -152,7 +152,7 @@ export function useModrinthInstaller(
             file.hashes?.sha1,
             version.search_hit?.title || version.name,
             version.version_number,
-            projectType,
+            [projectType],
           );
         }
 

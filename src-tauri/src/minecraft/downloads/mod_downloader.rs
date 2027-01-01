@@ -12,7 +12,6 @@ use std::sync::Arc;
 use tokio::fs::{self, read_dir};
 use tokio::io::AsyncWriteExt;
 
-const DEFAULT_CONCURRENT_MOD_DOWNLOADS: usize = 4;
 const HASH_CONCURRENCY: usize = 8;
 const MOD_CACHE_DIR_NAME: &str = "mod_cache";
 
@@ -22,13 +21,6 @@ pub struct ModDownloadService {
 }
 
 impl ModDownloadService {
-    pub fn new() -> Self {
-        Self {
-            concurrent_downloads: DEFAULT_CONCURRENT_MOD_DOWNLOADS,
-            stats: None,
-        }
-    }
-
     pub fn with_concurrency(concurrent_downloads: usize) -> Self {
         Self {
             concurrent_downloads,
@@ -51,6 +43,12 @@ impl ModDownloadService {
         );
 
         self.download_mod_list_to_cache(&profile.mods).await
+    }
+
+    pub async fn cached_jar(&self, entry: &profile_state::Mod) -> Result<PathBuf> {
+        self.download_mod_list_to_cache(std::slice::from_ref(entry)).await?;
+        let filename = profile_state::get_profile_mod_filename(&entry.source)?;
+        Ok(LAUNCHER_DIRECTORY.meta_dir().join(MOD_CACHE_DIR_NAME).join(filename))
     }
 
     pub async fn download_mod_list_to_cache(&self, mods: &[profile_state::Mod]) -> Result<()> {
@@ -382,6 +380,7 @@ impl ModDownloadService {
         let mut config = DownloadConfig::new()
             .with_streaming(true)  // Mods can be large files
             .with_retries(3)      // Built-in retry logic for network issues
+            .with_patient_retries()
             .with_stats(stats);
 
         // Add SHA1 verification if provided

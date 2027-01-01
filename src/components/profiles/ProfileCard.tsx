@@ -19,6 +19,7 @@ import { cn } from "../../lib/utils";
 import { useTranslation } from "react-i18next";
 import { useLaunchStateStore } from "../../store/launch-state-store";
 import { parseErrorMessage } from "../../utils/error-utils";
+import { shareProfile } from "../../services/profile-share-service";
 
 interface ProfileCardProps {
   profile: Profile;
@@ -84,19 +85,21 @@ export function ProfileCard({
 
   useEffect(() => {
     const resolveBackgroundImage = async () => {
-      if (profile.background?.source) {
+      const backgroundSource =
+        profile.background?.type === "image" ? profile.background.source : null;
+      if (backgroundSource) {
         setIsBgLoading(true);
         setResolvedBackgroundImageUrl(null);
         try {
           const resolvedPathOrUrl = await ProfileService.resolveImagePath(
-            profile.background.source,
+            backgroundSource,
             profile.id,
           );
 
           if (
-            profile.background.source.type === "absolutePath" ||
-            profile.background.source.type === "relativePath" ||
-            profile.background.source.type === "relativeProfile"
+            backgroundSource.type === "absolutePath" ||
+            backgroundSource.type === "relativePath" ||
+            backgroundSource.type === "relativeProfile"
           ) {
             if (resolvedPathOrUrl) {
               const assetUrl = await convertFileSrc(resolvedPathOrUrl);
@@ -110,7 +113,7 @@ export function ProfileCard({
         } catch (error) {
           console.error(
             "Error resolving profile background image source:",
-            profile.background.source,
+            backgroundSource,
             error,
           );
           setResolvedBackgroundImageUrl(null);
@@ -281,6 +284,15 @@ export function ProfileCard({
       success: "Desktop shortcut created",
       error: (err) => `Failed to create shortcut: ${parseErrorMessage(err)}`,
     });
+  };
+
+  const handleShareProfile = async () => {
+    const result = await toast.promise(shareProfile(profile, 24), {
+      loading: "Creating share code...",
+      success: (share) => `Share code: ${share.code}`,
+      error: (err) => `Failed to create share code: ${parseErrorMessage(err)}`,
+    });
+    await navigator.clipboard?.writeText(result.code).catch(() => undefined);
   };
 
   const handleRepairFromContextMenu = async () => {
@@ -484,6 +496,7 @@ export function ProfileCard({
         onDuplicate={handleDuplicateFromContextMenu}
         onOpenFolder={handleOpenFolder}
         onCreateDesktopShortcut={handleCreateDesktopShortcut}
+        onShare={handleShareProfile}
         onExport={handleExportFromContextMenu}
         onOpenSettings={onEdit}
         onRepair={handleRepairFromContextMenu}

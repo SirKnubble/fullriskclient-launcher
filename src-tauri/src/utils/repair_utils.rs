@@ -6,6 +6,7 @@ use crate::minecraft::downloads::mc_natives_download::MinecraftNativesDownloadSe
 use crate::state::state_manager::State;
 use crate::state::profile_state::get_profile_mod_filename;
 use crate::config::{ProjectDirsExt, LAUNCHER_DIRECTORY};
+use crate::utils::mod_cache_cleanup::clear_fabric_cache;
 use crate::utils::path_utils;
 use log::{debug, info, warn};
 use uuid::Uuid;
@@ -38,8 +39,15 @@ pub async fn repair_profile(profile_id: Uuid) -> Result<()> {
     debug!("Repairing profile: {} ({})", profile.name, profile.id);
     debug!("Game version: {}, Loader: {}", profile.game_version, profile.loader.as_str());
 
+    let forgotten = state
+        .content_cache
+        .forget_file_hashes_in(&LAUNCHER_DIRECTORY.meta_dir())
+        .await?;
+    debug!("Forgot {} verified files so they are hashed again", forgotten);
+
     repair_profile_libraries(profile_id).await?;
     repair_profile_mods(profile_id).await?;
+    clear_fabric_cache(&state.profile_manager.calculate_instance_path_for_profile(&profile)?).await?;
 
     info!("Profile repair completed successfully for profile {}", profile_id);
     Ok(())
@@ -92,26 +100,6 @@ pub async fn repair_profile_libraries(profile_id: Uuid) -> Result<()> {
         "Library repair completed for profile {} (version {})",
         profile_id, version_id
     );
-    Ok(())
-}
-
-/// Verifies the integrity of profile files
-/// 
-/// # Arguments
-///
-/// * `profile_id` - The UUID of the profile to verify
-///
-/// # Returns
-///
-/// Returns `Ok(())` if all files are valid, or `Err(AppError)` if issues are found
-pub async fn verify_profile_integrity(profile_id: Uuid) -> Result<()> {
-    info!("Verifying profile integrity for profile {}", profile_id);
-
-    // TODO: Implement file integrity verification
-    // - Check mod file hashes
-    // - Verify configuration files
-    // - Check for missing dependencies
-    
     Ok(())
 }
 
@@ -234,23 +222,3 @@ pub async fn repair_profile_mods(profile_id: Uuid) -> Result<()> {
     info!("Mod repair completed for profile {}", profile_id);
     Ok(())
 }
-
-/// Repairs configuration files for a profile
-/// 
-/// # Arguments
-///
-/// * `profile_id` - The UUID of the profile to repair
-///
-/// # Returns
-///
-/// Returns `Ok(())` on successful config repair, or `Err(AppError)` if repair fails
-pub async fn repair_profile_config(profile_id: Uuid) -> Result<()> {
-    info!("Repairing configuration for profile {}", profile_id);
-
-    // TODO: Implement config repair logic
-    // - Check for corrupted config files
-    // - Reset to defaults if necessary
-    // - Verify settings validity
-    
-    Ok(())
-} 

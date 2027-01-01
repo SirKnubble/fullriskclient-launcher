@@ -1,10 +1,8 @@
-"use client";
-
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Icon } from "@iconify/react";
 import { useTranslation } from "react-i18next";
 import { toast } from "react-hot-toast";
-import { convertFileSrc } from "@tauri-apps/api/core";
+import { mediaSrc } from "../../utils/media-src";
 import { listen, TauriEvent } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 
@@ -40,7 +38,7 @@ export function ClipEditorWindow() {
   const [saving, setSaving] = useState(false);
   const [broken, setBroken] = useState(false);
   const path = clip?.path ?? null;
-  const src = useMemo(() => (path ? convertFileSrc(path) : null), [path]);
+  const src = useMemo(() => (path ? mediaSrc(path) : null), [path]);
   const { confirm, confirmDialog, isOpen: dialogOpen } = useConfirmDialog();
   const editor = useRef({ dirty: false, busy: false });
   const switchTo = useRef<(next: EditorClip) => void>(() => {});
@@ -77,6 +75,9 @@ export function ClipEditorWindow() {
         if (!sure) return;
       }
       editor.current = { dirty: false, busy: false };
+      setDuration(0);
+      setDetails(null);
+      setBroken(false);
       setClip(next);
     };
 

@@ -1,21 +1,16 @@
-"use client";
-
 import { useEffect, useState } from "react";
 import { Icon } from "@iconify/react";
-import type {
-  MinecraftVersion,
-  VersionManifest,
-} from "../../../types/minecraft";
+import type { MinecraftVersion, VersionManifest } from "../../../types/minecraft";
 import type { ModLoader } from "../../../types/profile";
 import { invoke } from "@tauri-apps/api/core";
 import { Modal } from "../../ui/Modal";
 import { Button } from "../../ui/buttons/Button";
 import { StatusMessage } from "../../ui/StatusMessage";
 import { useThemeStore } from "../../../store/useThemeStore";
-import { Card } from "../../ui/Card";
 import { SearchWithFilters } from "../../ui/SearchWithFilters";
 import { ProfileWizardV2Step2 } from "./ProfileWizardV2Step2";
-import { ProfileWizardV2Step3 } from "./ProfileWizardV2Step3";
+import { ProfileWizardV2Step3, loadMemoryDefaults } from "./ProfileWizardV2Step3";
+import { ProfileWizardV2NoriskStep } from "./ProfileWizardV2NoriskStep";
 import { useProfileStore } from "../../../store/profile-store";
 import type { CreateProfileParams } from "../../../types/profile";
 import type { ChosenIcon } from "../IconPicker";
@@ -23,12 +18,8 @@ import { uploadProfileImages } from "../../../services/profile-service";
 import { toast } from "react-hot-toast";
 import { Tooltip } from "../../ui/Tooltip";
 import type { NoriskModpacksConfig } from "../../../types/noriskPacks";
-import {
-  extractNrcCompatibility,
-  type NrcCompatibilityData,
-} from "../../../utils/nrc-compatibility";
+import { extractNrcCompatibility, type NrcCompatibilityData } from "../../../utils/nrc-compatibility";
 import { useTranslation } from "react-i18next";
-import * as ProfileService from "../../../services/profile-service";
 import { parseErrorMessage } from "../../../utils/error-utils";
 import { loadPacks } from "../../../hooks/usePacks";
 import { logError } from "../../../utils/logging-utils";
@@ -47,23 +38,18 @@ function NrcCompatibleTooltipContent() {
   const { t } = useTranslation();
   return (
     <div className="space-y-2">
-      <div className="text-sm text-white">
-        {t("profiles.wizard.nrcCompatible")}
-      </div>
+      <div className="text-sm text-white">{t('profiles.wizard.nrcCompatible')}</div>
       <div className="flex items-start gap-2">
-        <Icon
-          icon="solar:lightbulb-bold"
-          className="text-yellow-400 text-base flex-shrink-0"
-        />
+        <Icon icon="solar:lightbulb-bold" className="text-yellow-400 text-base flex-shrink-0" />
         <div className="text-gray-300 text-xs italic">
-          {t("profiles.wizard.nrcFeaturesAvailable")}
+          {t('profiles.wizard.nrcFeaturesAvailable')}
         </div>
       </div>
     </div>
   );
 }
 
-type WizardStep = 0 | 1 | 2 | 3 | "launcher" | "launcher-review";
+type WizardStep = 0 | 1 | 2 | "norisk" | 3 | "launcher" | "launcher-review";
 
 interface ProfileWizardV2Props {
   onClose: () => void;
@@ -91,33 +77,30 @@ export function ProfileWizardV2({
   const [loading, setLoading] = useState(true);
   const [showLoadingIndicator, setShowLoadingIndicator] = useState(false);
   const [error, setError] = useState<string | null>(null);
-
+  
   // Step 1 data
-  const [minecraftVersions, setMinecraftVersions] = useState<
-    MinecraftVersion[]
-  >([]);
+  const [minecraftVersions, setMinecraftVersions] = useState<MinecraftVersion[]>([]);
   const [selectedVersion, setSelectedVersion] = useState<string>("");
   const [searchQuery, setSearchQuery] = useState("");
-  const [selectedVersionType, setSelectedVersionType] = useState<
-    "release" | "snapshot" | "default"
-  >("release");
-  const [defaultProfiles, setDefaultProfiles] = useState<any[]>([]);
-
+  const [selectedVersionType, setSelectedVersionType] = useState<"release" | "snapshot">("release");
+  
   // Step 2 data
   const [selectedLoader, setSelectedLoader] = useState<ModLoader>("fabric");
-  const [selectedLoaderVersion, setSelectedLoaderVersion] = useState<
-    string | null
-  >(null);
+  const [selectedLoaderVersion, setSelectedLoaderVersion] = useState<string | null>(null);
+  const [selectedNoriskPackId, setSelectedNoriskPackId] = useState<string | null>(null);
+  const [wantsNorisk, setWantsNorisk] = useState(true);
+  useEffect(() => {
+    loadMemoryDefaults();
+  }, []);
 
   // NRC compatibility data
-  const [nrcCompatibility, setNrcCompatibility] =
-    useState<NrcCompatibilityData | null>(null);
+  const [nrcCompatibility, setNrcCompatibility] = useState<NrcCompatibilityData | null>(null);
 
   useEffect(() => {
     const loadMinecraftVersions = async () => {
       setLoading(true);
       setShowLoadingIndicator(false);
-
+      
       // Show loading indicator only after 800ms delay
       const loadingTimeout = setTimeout(() => {
         if (loading) {
@@ -126,20 +109,16 @@ export function ProfileWizardV2({
       }, 800);
 
       try {
-        const manifest = await invoke<VersionManifest>(
-          "get_minecraft_versions",
-        );
+        const manifest = await invoke<VersionManifest>("get_minecraft_versions");
         setMinecraftVersions(manifest.versions);
-
+        
         // Auto-select latest release
-        const latestRelease = manifest.versions.find(
-          (v) => v.type === "release",
-        );
+        const latestRelease = manifest.versions.find(v => v.type === "release");
         if (latestRelease) {
           setSelectedVersion(latestRelease.id);
         }
       } catch (err) {
-        setError(t("profiles.wizard.loadVersionsError"));
+        setError(t('profiles.wizard.loadVersionsError'));
         console.error("Failed to load Minecraft versions:", err);
       } finally {
         clearTimeout(loadingTimeout);
@@ -150,13 +129,6 @@ export function ProfileWizardV2({
 
     loadMinecraftVersions();
   }, []);
-
-  useEffect(() => {
-    if (selectedVersionType !== "default") return;
-    ProfileService.getStandardProfiles()
-      .then((config) => setDefaultProfiles(config.profiles || []))
-      .catch((err) => console.error("Failed to load default profiles:", err));
-  }, [selectedVersionType]);
 
   // Load NRC compatibility data in parallel
   useEffect(() => {
@@ -171,23 +143,21 @@ export function ProfileWizardV2({
     loadNrcCompatibility();
   }, []);
 
-  const filteredVersions = minecraftVersions.filter((version) => {
-    // Release shows all non-snapshot versions (release, alpha, etc.)
-    // Snapshot shows only snapshot versions
-    if (selectedVersionType === "default") {
-      return false;
-    }
-    if (selectedVersionType === "release" && version.type === "snapshot") {
-      return false;
-    }
-    if (selectedVersionType === "snapshot" && version.type !== "snapshot") {
-      return false;
-    }
-    if (searchQuery) {
-      return version.id.toLowerCase().includes(searchQuery.toLowerCase());
-    }
-    return true;
-  });
+  const filteredVersions = minecraftVersions
+    .filter(version => {
+      // Release shows all non-snapshot versions (release, alpha, etc.)
+      // Snapshot shows only snapshot versions
+      if (selectedVersionType === "release" && version.type === "snapshot") {
+        return false;
+      }
+      if (selectedVersionType === "snapshot" && version.type !== "snapshot") {
+        return false;
+      }
+      if (searchQuery) {
+        return version.id.toLowerCase().includes(searchQuery.toLowerCase());
+      }
+      return true;
+    });
 
   const handleStep1Next = () => {
     if (selectedVersion) {
@@ -198,6 +168,17 @@ export function ProfileWizardV2({
   const handleStep2Next = (loader: ModLoader, loaderVersion: string | null) => {
     setSelectedLoader(loader);
     setSelectedLoaderVersion(loaderVersion);
+    if (loader === "vanilla") {
+      setSelectedNoriskPackId(null);
+      setCurrentStep(3);
+    } else {
+      setWantsNorisk(nrcCompatibility?.compatibleLoadersByVersion.get(selectedVersion)?.has(loader) ?? false);
+      setCurrentStep("norisk");
+    }
+  };
+
+  const handleNoriskChosen = (packId: string | null) => {
+    setSelectedNoriskPackId(packId);
     setCurrentStep(3);
   };
 
@@ -226,24 +207,10 @@ export function ProfileWizardV2({
     const creationPromise = async () => {
       const profileId = await createProfile(createParams);
 
-      // Update profile with additional settings
-      const updateData: any = {};
-
-      if (profileData.group) {
-        updateData.group = profileData.group;
-      }
-
-      // Set memory settings
-      updateData.settings = {
-        memory: {
-          min: 1024, // Default minimum
-          max: profileData.memoryMaxMb,
-        },
-      };
-
-      if (Object.keys(updateData).length > 0) {
-        await useProfileStore.getState().updateProfile(profileId, updateData);
-      }
+      await useProfileStore.getState().patchProfile(profileId, {
+        ...(profileData.group ? { group: profileData.group } : {}),
+        settings: { memory: { min: 1024, max: profileData.memoryMaxMb } },
+      });
 
       // Apply the chosen profile icon (best-effort — a download failure must not abort creation)
       try {
@@ -263,11 +230,9 @@ export function ProfileWizardV2({
     };
 
     return toast.promise(creationPromise(), {
-      loading: t("profiles.wizard.creatingProfile"),
-      success: (createdProfile) =>
-        t("profiles.wizard.createSuccess", { name: createdProfile.name }),
-      error: (err) =>
-        t("profiles.wizard.createError", { error: parseErrorMessage(err) }),
+      loading: t('profiles.wizard.creatingProfile'),
+      success: (createdProfile) => t('profiles.wizard.createSuccess', { name: createdProfile.name }),
+      error: (err) => t('profiles.wizard.createError', { error: parseErrorMessage(err) }),
     });
   };
 
@@ -279,17 +244,16 @@ export function ProfileWizardV2({
     setCurrentStep(2);
   };
 
+  const handleBackFromDetails = () => {
+    setCurrentStep(selectedLoader === "vanilla" ? 2 : "norisk");
+  };
+
   const renderContent = () => {
     if (showLoadingIndicator) {
       return (
         <div className="flex flex-col items-center justify-center h-64">
-          <Icon
-            icon="svg-spinners:ring-resize"
-            className="w-12 h-12 text-white mb-4"
-          />
-          <p className="text-sm font-smallcaps text-white">
-            {t("profiles.wizard.loadingVersions")}
-          </p>
+          <Icon icon="svg-spinners:ring-resize" className="w-12 h-12 text-white mb-4" />
+          <p className="text-sm font-smallcaps text-white">{t('profiles.wizard.loadingVersions')}</p>
         </div>
       );
     }
@@ -305,7 +269,7 @@ export function ProfileWizardV2({
           <SearchWithFilters
             searchValue={searchQuery}
             onSearchChange={setSearchQuery}
-            placeholder={t("profiles.wizard.searchVersions")}
+            placeholder={t('profiles.wizard.searchVersions')}
             showSort={false}
             showFilter={false}
             className="flex-1"
@@ -313,18 +277,9 @@ export function ProfileWizardV2({
 
           <div className="flex gap-2">
             {[
-              {
-                key: "release",
-                label: t("profiles.wizard.release"),
-                icon: "solar:star-bold",
-              },
-              {
-                key: "snapshot",
-                label: t("profiles.wizard.snapshot"),
-                icon: "solar:test-tube-bold",
-              },
-              { key: "default", label: "DEFAULT", icon: "solar:restart-bold" },
-            ].map((type) => (
+              { key: "release", label: t('profiles.wizard.release'), icon: "solar:star-bold" },
+              { key: "snapshot", label: t('profiles.wizard.snapshot'), icon: "solar:test-tube-bold" }
+            ].map(type => (
               <Button
                 key={type.key}
                 variant={selectedVersionType === type.key ? "flat" : "ghost"}
@@ -340,10 +295,8 @@ export function ProfileWizardV2({
 
         {/* Version List */}
         <div className="max-h-96 overflow-y-auto overflow-x-hidden scrollbar-hide grid grid-cols-3 gap-3">
-          {filteredVersions.map((version) => {
-            const isNrcCompatible = nrcCompatibility?.compatibleVersions.has(
-              version.id,
-            );
+          {filteredVersions.map(version => {
+            const isNrcCompatible = nrcCompatibility?.compatibleVersions.has(version.id);
 
             return (
               <div
@@ -353,14 +306,10 @@ export function ProfileWizardV2({
                     ? "border-current bg-current/10 hover:bg-current/15"
                     : "border-transparent bg-black/20 hover:bg-black/30"
                 }`}
-                style={
-                  selectedVersion === version.id
-                    ? {
-                        borderColor: accentColor.value,
-                        color: accentColor.value,
-                      }
-                    : {}
-                }
+                style={selectedVersion === version.id ? {
+                  borderColor: accentColor.value,
+                  color: accentColor.value
+                } : {}}
                 onClick={() => setSelectedVersion(version.id)}
               >
                 {/* NRC Compatibility Star */}
@@ -368,10 +317,7 @@ export function ProfileWizardV2({
                   <div className="absolute top-2 right-2 z-10">
                     <Tooltip content={<NrcCompatibleTooltipContent />}>
                       <div className="flex items-center justify-center w-6 h-6 rounded-full">
-                        <Icon
-                          icon="solar:star-bold"
-                          className="w-4 h-4 text-yellow-400"
-                        />
+                        <Icon icon="solar:star-bold" className="w-4 h-4 text-yellow-400" />
                       </div>
                     </Tooltip>
                   </div>
@@ -391,13 +337,8 @@ export function ProfileWizardV2({
 
         {filteredVersions.length === 0 && !loading && (
           <div className="col-span-3 text-center py-8">
-            <Icon
-              icon="solar:magnifer-bold"
-              className="w-12 h-12 text-white/50 mx-auto mb-2"
-            />
-            <p className="text-xs font-smallcaps text-white/70">
-              {t("profiles.wizard.noVersionsFound")}
-            </p>
+            <Icon icon="solar:magnifer-bold" className="w-12 h-12 text-white/50 mx-auto mb-2" />
+            <p className="text-xs font-smallcaps text-white/70">{t('profiles.wizard.noVersionsFound')}</p>
           </div>
         )}
       </div>
@@ -425,7 +366,7 @@ export function ProfileWizardV2({
         icon={<Icon icon="solar:arrow-right-bold" className="w-5 h-5" />}
         iconPosition="right"
       >
-        {t("profiles.wizard.next")}
+        {t('profiles.wizard.next')}
       </Button>
     </div>
   );
@@ -500,7 +441,6 @@ export function ProfileWizardV2({
     );
   }
 
-  // Show Step 2 if we're on step 2
   if (currentStep === 2) {
     return (
       <ProfileWizardV2Step2
@@ -513,16 +453,31 @@ export function ProfileWizardV2({
     );
   }
 
-  // Show Step 3 if we're on step 3
+  if (currentStep === "norisk") {
+    return (
+      <ProfileWizardV2NoriskStep
+        onClose={onClose}
+        onBack={handleBackToStep2}
+        onChoose={handleNoriskChosen}
+        minecraftVersion={selectedVersion}
+        loader={selectedLoader}
+        wantsNorisk={wantsNorisk}
+        onWantsNoriskChange={setWantsNorisk}
+        compatible={nrcCompatibility?.compatibleLoadersByVersion.get(selectedVersion)?.has(selectedLoader) ?? false}
+      />
+    );
+  }
+
   if (currentStep === 3) {
     return (
       <ProfileWizardV2Step3
         onClose={onClose}
-        onBack={handleBackToStep2}
+        onBack={handleBackFromDetails}
         onCreate={handleStep3Create}
         selectedMinecraftVersion={selectedVersion}
         selectedLoader={selectedLoader}
         selectedLoaderVersion={selectedLoaderVersion}
+        selectedNoriskPackId={selectedNoriskPackId}
         defaultGroup={defaultGroup}
       />
     );
@@ -531,12 +486,14 @@ export function ProfileWizardV2({
   // Default: Show Step 1
   return (
     <Modal
-      title={t("profiles.wizard.step1Title")}
+      title={t('profiles.wizard.gameVersionTitle')}
       onClose={onClose}
       width="lg"
       footer={renderFooter()}
     >
-      <div className="min-h-[500px] p-6">{renderContent()}</div>
+      <div className="min-h-[500px] p-6">
+        {renderContent()}
+      </div>
     </Modal>
   );
-}
+} 

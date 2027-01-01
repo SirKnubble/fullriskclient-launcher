@@ -1,8 +1,9 @@
 
 use crate::error::{AppError, Result};
 use crate::state::profile_state::{
-    ImageSource, Mod, ModSource, Profile, ProfileBanner, ProfileSettings,
+    CardBackground, ImageSource, Mod, ModSource, Profile, ProfileBanner, ProfileSettings,
 };
+use crate::utils::path_utils::to_forward_slashes;
 use log::warn;
 use serde::{Deserialize, Serialize};
 use std::path::{Component, Path, PathBuf};
@@ -50,6 +51,7 @@ impl ImportSecurityReport {
             && self.stripped_profile_flags.is_empty()
     }
 
+    #[cfg(feature = "test-api")]
     pub fn has_critical_findings(&self) -> bool {
         self.stripped_java_path.is_some()
             || self.stripped_jvm_args.is_some()
@@ -140,12 +142,8 @@ pub fn sanitize_settings(
             .clone()
             .or_else(|| Some("<enabled without a path>".to_string()));
     }
-    if let Some(args) = claimed
-        .custom_jvm_args
-        .as_ref()
-        .filter(|a| !a.trim().is_empty())
-    {
-        report.stripped_jvm_args = Some(args.clone());
+    if !claimed.jvm_args.trim().is_empty() {
+        report.stripped_jvm_args = Some(claimed.jvm_args.clone());
     }
     if !claimed.extra_game_args.is_empty() {
         report.stripped_game_args = claimed.extra_game_args.clone();
@@ -243,24 +241,52 @@ pub(crate) fn strip_profile_flags(profile: &mut Profile, report: &mut ImportSecu
     if strip_unsafe_banner(&mut profile.banner) {
         report.stripped_profile_flags.push("banner".to_string());
     }
-    if strip_unsafe_banner(&mut profile.background) {
+    if strip_unsafe_background(&mut profile.background) {
         report.stripped_profile_flags.push("background".to_string());
     }
 }
 
-fn strip_unsafe_banner(banner: &mut Option<ProfileBanner>) -> bool {
-    let keep = match banner.as_ref().map(|b| &b.source) {
-        None => return false,
-        Some(ImageSource::Base64 { .. }) => true,
-        Some(ImageSource::Url { url }) => url.starts_with("https://"),
-        Some(ImageSource::RelativeProfile { path }) => is_safe_relative_path(path),
-        Some(ImageSource::AbsolutePath { .. }) | Some(ImageSource::RelativePath { .. }) => false,
-    };
+fn is_safe_image(source: &ImageSource) -> bool {
+    match source {
+        ImageSource::Base64 { .. } => true,
+        ImageSource::Url { url } => url.starts_with("https://"),
+        ImageSource::RelativeProfile { path } => is_safe_relative_path(path),
+        ImageSource::AbsolutePath { .. } | ImageSource::RelativePath { .. } => false,
+    }
+}
 
-    if !keep {
+fn normalize_image(source: &mut ImageSource) {
+    if let ImageSource::RelativeProfile { path } = source {
+        *path = to_forward_slashes(path);
+    }
+}
+
+fn strip_unsafe_banner(banner: &mut Option<ProfileBanner>) -> bool {
+    if let Some(b) = banner.as_mut() {
+        normalize_image(&mut b.source);
+    }
+    let unsafe_banner = banner.as_ref().is_some_and(|b| !is_safe_image(&b.source));
+    if unsafe_banner {
         *banner = None;
     }
-    !keep
+    unsafe_banner
+}
+
+fn strip_unsafe_background(background: &mut Option<CardBackground>) -> bool {
+    let unsafe_background = match background {
+        Some(CardBackground::Image { source }) => {
+            normalize_image(source);
+            !is_safe_image(source)
+        }
+        Some(CardBackground::Block { id }) => {
+            id.is_empty() || !id.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_')
+        }
+        _ => false,
+    };
+    if unsafe_background {
+        *background = None;
+    }
+    unsafe_background
 }
 
 fn is_safe_relative_path(path: &str) -> bool {

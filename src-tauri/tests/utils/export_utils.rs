@@ -1,10 +1,23 @@
 use async_zip::tokio::read::seek::ZipFileReader;
 use async_zip::tokio::write::ZipFileWriter;
 use async_zip::{Compression, ZipEntryBuilder};
+use noriskclient_launcher_v3_lib::commands::profile_command::ExportProfileParams;
+use noriskclient_launcher_v3_lib::integrations::mrpack::is_manifest_mod_path;
+use noriskclient_launcher_v3_lib::state::profile_state::Mod;
 use noriskclient_launcher_v3_lib::utils::export_utils::*;
+use std::collections::HashSet;
 use std::path::Path;
 use tokio::fs;
 use tokio::io::BufReader;
+
+#[test]
+fn only_a_selection_far_over_the_limit_stops_the_export_early() {
+    assert!(!clearly_over_limit(150, Some(100)));
+    assert!(!clearly_over_limit(200, Some(100)));
+    assert!(clearly_over_limit(201, Some(100)));
+    assert!(!clearly_over_limit(u64::MAX, None));
+    assert!(!clearly_over_limit(u64::MAX, Some(0)));
+}
 
 #[tokio::test]
 async fn trailing_manifest_is_found_by_name() {
@@ -66,7 +79,7 @@ async fn no_selection_exports_no_files() {
         .await
         .unwrap();
 
-    let selected = select_export_files(dir.path(), None).await.unwrap();
+    let selected = select_export_files(dir.path(), None, ExportMode::Normal).await.unwrap();
     assert!(selected.is_empty());
 }
 
@@ -89,7 +102,7 @@ async fn selection_covers_ticked_subtrees_only() {
         .unwrap();
 
     let include = vec![instance.join("config"), instance.join("options.txt")];
-    let mut selected = select_export_files(instance, Some(&include))
+    let mut selected = select_export_files(instance, Some(&include), ExportMode::Normal)
         .await
         .unwrap()
         .iter()
@@ -98,6 +111,30 @@ async fn selection_covers_ticked_subtrees_only() {
     selected.sort();
 
     assert_eq!(selected, vec!["config/sodium/opts.json", "options.txt"]);
+}
+
+#[tokio::test]
+async fn a_support_export_of_mods_leaves_our_own_nrc_jars_at_home() {
+    let dir = tempfile::tempdir().unwrap();
+    let instance = dir.path();
+    fs::create_dir_all(instance.join("mods/nrc-1.21.4-fabric")).await.unwrap();
+    fs::write(instance.join("mods/mine.jar"), "x").await.unwrap();
+    fs::write(instance.join("mods/off.jar.disabled"), "x").await.unwrap();
+    fs::write(instance.join("mods/nrc-1.21.4-fabric/nrc-client.jar"), "x").await.unwrap();
+
+    let include = &vec![instance.join("mods")];
+    let pick = |mode| async move {
+        let mut picked = select_export_files_sized(instance, Some(include), mode)
+            .await
+            .unwrap()
+            .into_iter()
+            .filter_map(|(path, _)| relative_zip_path(instance, &path))
+            .collect::<Vec<_>>();
+        picked.sort();
+        picked
+    };
+    assert_eq!(pick(ExportMode::Support).await, vec!["mods/mine.jar", "mods/off.jar.disabled"]);
+    assert!(pick(ExportMode::Normal).await.contains(&"mods/nrc-1.21.4-fabric/nrc-client.jar".to_string()));
 }
 
 #[cfg(unix)]
@@ -127,7 +164,7 @@ async fn linked_in_content_is_still_collected() {
     }
 
     let mut files = Vec::new();
-    collect_all_files_recursive(&instance, &mut files)
+    collect_all_files_recursive(&instance, &mut files, ExportMode::Normal)
         .await
         .unwrap();
 
@@ -151,7 +188,7 @@ async fn symlink_loop_terminates() {
     }
 
     let mut files = Vec::new();
-    collect_all_files_recursive(&instance, &mut files)
+    collect_all_files_recursive(&instance, &mut files, ExportMode::Normal)
         .await
         .unwrap();
 
@@ -263,4 +300,226 @@ fn nested_mod_folders_still_resolve_to_the_bare_filename() {
     let zip_path = override_zip_path("mods/1.21.1/sodium.jar").unwrap();
     let rest = zip_path.strip_prefix(OVERRIDES_MODS_PREFIX).unwrap();
     assert_eq!(rest.rsplit('/').next().unwrap(), "sodium.jar");
+}
+
+#[tokio::test]
+async fn a_support_export_skips_links_and_hidden_files() {
+    let dir = tempfile::tempdir().unwrap();
+    let instance = dir.path().join("instance");
+    let shared = dir.path().join("shared");
+    fs::create_dir_all(instance.join(".git")).await.unwrap();
+    fs::create_dir_all(&shared).await.unwrap();
+    fs::write(shared.join("secret.txt"), "s").await.unwrap();
+    fs::write(instance.join(".git/config"), "c").await.unwrap();
+    fs::write(instance.join(".hidden.json"), "{}").await.unwrap();
+    fs::write(instance.join("options.txt"), "opts").await.unwrap();
+    let linked = link_dir(&shared, &instance.join("linked")).is_ok();
+
+    let mut files = Vec::new();
+    collect_all_files_recursive(&instance, &mut files, ExportMode::Support)
+        .await
+        .unwrap();
+    let collected: Vec<String> = files
+        .iter()
+        .filter_map(|path| relative_zip_path(&instance, path))
+        .collect();
+    assert_eq!(collected, vec!["options.txt"]);
+
+    if linked {
+        let mut normal = Vec::new();
+        collect_all_files_recursive(&instance, &mut normal, ExportMode::Normal)
+            .await
+            .unwrap();
+        assert!(normal.iter().any(|p| p.ends_with("secret.txt")));
+    }
+}
+
+#[test]
+fn only_text_files_are_masked() {
+    assert!(is_text_file(Path::new("config/sodium.JSON")));
+    assert!(is_text_file(Path::new("options.txt")));
+    assert!(!is_text_file(Path::new("servers.dat")));
+    assert!(!is_text_file(Path::new("mods/sodium.jar")));
+}
+
+#[test]
+fn collecting_shows_files_done_and_only_the_file_name() {
+    let step = ExportStep::collecting(3, 12, Some("overrides/config/sodium/options.json"));
+    assert_eq!(step.phase, ExportPhase::Collecting);
+    assert_eq!(step.file.as_deref(), Some("options.json"));
+    assert_eq!(step.progress(), Some(0.25));
+    assert_eq!(ExportStep::collecting(0, 0, None).progress(), None);
+}
+
+#[test]
+fn uploading_reports_the_share_of_bytes_sent() {
+    assert_eq!(ExportStep::uploading(512, 2048).progress(), Some(0.25));
+    assert_eq!(ExportStep::uploading(4096, 2048).progress(), Some(1.0));
+}
+
+#[test]
+fn checking_has_no_percent_so_the_bar_animates() {
+    assert_eq!(ExportStep::checking().progress(), None);
+}
+
+#[test]
+fn steps_travel_as_json_the_ui_can_read() {
+    let json = serde_json::to_value(ExportStep::uploading(1, 2)).unwrap();
+    assert_eq!(json, serde_json::json!({ "phase": "uploading", "done": 1, "total": 2, "file": null }));
+}
+
+fn exported_background(background: serde_json::Value) -> serde_json::Value {
+    let profile: noriskclient_launcher_v3_lib::state::profile_state::Profile = serde_json::from_value(serde_json::json!({
+        "id": "00000000-0000-0000-0000-000000000007",
+        "name": "Survival",
+        "path": "survival",
+        "game_version": "1.21.11",
+        "loader": "fabric",
+        "settings": { "memory": { "min": 1024, "max": 4096 } },
+        "background": background
+    }))
+    .unwrap();
+    let exported = noriskclient_launcher_v3_lib::utils::profile_utils::sanitize_profile_for_export(&profile);
+    serde_json::to_value(&exported).unwrap()["background"].clone()
+}
+
+#[test]
+fn an_exported_pack_keeps_an_image_background_older_launchers_can_read() {
+    let image = serde_json::json!({ "type": "image", "source": { "type": "url", "url": "https://example.com/bg.png" } });
+    assert_eq!(exported_background(image.clone()), image);
+}
+
+#[test]
+fn an_exported_pack_leaves_out_backgrounds_older_launchers_cannot_read() {
+    for background in [
+        serde_json::json!({ "type": "pattern", "id": 2 }),
+        serde_json::json!({ "type": "block", "id": "diamond_block" }),
+        serde_json::json!({ "type": "screenshot" }),
+    ] {
+        assert_eq!(exported_background(background), serde_json::Value::Null);
+    }
+}
+
+#[test]
+fn a_disabled_mod_is_exported_under_a_disabled_file_name() {
+    let mod_named = |enabled: bool| {
+        serde_json::from_value(serde_json::json!({
+            "source": { "type": "local", "file_name": "sodium.jar" },
+            "enabled": enabled
+        }))
+        .unwrap()
+    };
+
+    assert_eq!(mod_file_name(&mod_named(true)).as_deref(), Some("sodium.jar"));
+    let disabled = mod_file_name(&mod_named(false)).unwrap();
+    assert_eq!(disabled, "sodium.jar.disabled");
+    assert!(is_manifest_mod_path(&format!("mods/{disabled}")));
+}
+
+fn profile_mod(display_name: Option<&str>, source: serde_json::Value) -> Mod {
+    serde_json::from_value(serde_json::json!({
+        "source": source,
+        "enabled": true,
+        "display_name": display_name,
+    }))
+    .unwrap()
+}
+
+fn gone_mod() -> MissingMod {
+    MissingMod {
+        name: "Gone Mod".to_string(),
+        file_name: Some("gone.jar".to_string()),
+    }
+}
+
+#[test]
+fn every_mod_that_cannot_be_packed_is_named() {
+    let mods = [
+        profile_mod(Some("Sodium"), serde_json::json!({ "type": "local", "file_name": "sodium.jar" })),
+        profile_mod(Some("Gone Mod"), serde_json::json!({ "type": "local", "file_name": "gone.jar" })),
+        profile_mod(None, serde_json::json!({ "type": "maven", "coordinates": "a:b:1" })),
+        profile_mod(None, serde_json::json!({ "type": "embedded", "name": "Loader API" })),
+    ];
+
+    let missing = missing_mods(&mods, &HashSet::from(["gone.jar".to_string()]));
+
+    let without_file = MissingMod { name: "a:b:1".to_string(), file_name: None };
+    assert_eq!(missing, [gone_mod(), without_file]);
+}
+
+async fn export_to(path: &Path, missing: Vec<MissingMod>, allow_missing: bool) -> PackExportOutcome {
+    write_pack_unless_missing(path.to_path_buf(), missing, allow_missing, async {
+        fs::write(path, "pack").await?;
+        Ok(())
+    })
+    .await
+    .unwrap()
+}
+
+#[tokio::test]
+async fn no_pack_is_written_while_mods_are_missing() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("pack.mrpack");
+
+    let outcome = export_to(&path, vec![gone_mod()], false).await;
+
+    assert!(!path.exists());
+    assert_eq!(
+        serde_json::to_value(outcome).unwrap(),
+        serde_json::json!({
+            "status": "missing_mods",
+            "missing_mods": [{ "name": "Gone Mod", "file_name": "gone.jar" }]
+        })
+    );
+}
+
+#[tokio::test]
+async fn an_allowed_export_writes_the_pack_and_still_names_the_missing_mods() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("pack.mrpack");
+
+    let outcome = export_to(&path, vec![gone_mod()], true).await;
+
+    assert!(path.exists());
+    assert_eq!(outcome, PackExportOutcome::Exported { path, missing_mods: vec![gone_mod()] });
+}
+
+#[tokio::test]
+async fn a_complete_pack_needs_no_permission() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("pack.mrpack");
+
+    let outcome = export_to(&path, Vec::new(), false).await;
+
+    assert!(path.exists());
+    assert_eq!(outcome, PackExportOutcome::Exported { path, missing_mods: Vec::new() });
+}
+
+#[test]
+fn an_export_request_does_not_allow_missing_mods_by_default() {
+    let params: ExportProfileParams = serde_json::from_value(serde_json::json!({
+        "profile_id": "00000000-0000-0000-0000-000000000000",
+        "file_name": "pack",
+        "open_folder": false
+    }))
+    .unwrap();
+
+    assert!(!params.allow_missing_mods);
+}
+
+#[test]
+fn an_exported_pack_does_not_reveal_the_folders_opened_to_the_sandbox() {
+    let profile: noriskclient_launcher_v3_lib::state::profile_state::Profile = serde_json::from_value(serde_json::json!({
+        "name": "Survival",
+        "path": "survival",
+        "game_version": "1.21.11",
+        "loader": "fabric",
+        "settings": {
+            "memory": { "min": 1024, "max": 4096 },
+            "sandbox": { "mode": "always", "extra_paths": ["C:/Users/Max Mustermann/Videos"] }
+        }
+    }))
+    .unwrap();
+    let exported = noriskclient_launcher_v3_lib::utils::profile_utils::sanitize_profile_for_export(&profile);
+    assert!(!serde_json::to_string(&exported).unwrap().contains("Mustermann"));
 }

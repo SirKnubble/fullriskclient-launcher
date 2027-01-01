@@ -1,14 +1,12 @@
 use crate::error::AppError;
 use crate::minecraft::api::norisk_api::NoRiskApi;
 use crate::state::state_manager::State;
-use crate::utils::deep_link_utils::{
-    is_main_window, AuthBridgeResult, PendingDeepLinkEvent, PendingDeepLinks,
-};
+use crate::utils::deep_link_utils::{PendingDeepLinkEvent, PendingDeepLinks};
 use log::info;
 
 /// Tauri command called by the frontend after user confirms the auth bridge request.
 #[tauri::command]
-pub async fn confirm_auth_bridge(session_id: String) -> Result<AuthBridgeResult, crate::error::CommandError> {
+pub async fn confirm_auth_bridge(session_id: String) -> Result<(), crate::error::CommandError> {
     info!(
         "[DeepLink] User confirmed auth bridge for sessionId: {}",
         crate::utils::security_utils::mask_identifier(&session_id)
@@ -31,10 +29,7 @@ pub async fn confirm_auth_bridge(session_id: String) -> Result<AuthBridgeResult,
 
     NoRiskApi::confirm_auth_bridge(&token, &session_id, is_experimental).await?;
 
-    Ok(AuthBridgeResult {
-        success: true,
-        message: "success".to_string(),
-    })
+    Ok(())
 }
 
 #[tauri::command]
@@ -43,7 +38,7 @@ pub fn take_pending_deep_links(
     window: tauri::WebviewWindow,
 ) -> Vec<PendingDeepLinkEvent> {
     use tauri::Manager;
-    if !is_main_window(&window) {
+    if !crate::utils::main_window::is_main(window.label()) {
         log::warn!(
             "[DeepLink] take_pending_deep_links rejected for window '{}'",
             window.label()

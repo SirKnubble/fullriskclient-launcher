@@ -2,10 +2,13 @@ use anyhow::{bail, Result};
 use ffmpeg_next::ffi as ff;
 
 use crate::buffer::Packet;
-use crate::encoder::hw::av_error;
+use crate::av::av_error;
+#[cfg(windows)]
 use crate::encoder::video::TIME_BASE_DEN;
+#[cfg(target_os = "linux")]
+use crate::linux::TIME_BASE_DEN;
 
-use super::wasapi::AudioFormat;
+use super::AudioFormat;
 
 pub const OUTPUT_SAMPLE_RATE: i32 = 48_000;
 pub const OUTPUT_CHANNELS: i32 = 2;
@@ -143,9 +146,19 @@ impl AudioEncoder {
             return Ok(Vec::new());
         }
 
-        let converted = self.resample(samples)?;
+        let mut converted = self.resample(samples)?;
         if self.pending.is_empty() {
-            self.pending_timestamp = Some(timestamp_100ns);
+            let mut start = timestamp_100ns;
+            if let Some(next) = self.pending_timestamp.filter(|next| start < *next) {
+                let overlap = ((next - start) * OUTPUT_SAMPLE_RATE as i64 / 10_000_000) as usize
+                    * OUTPUT_CHANNELS as usize;
+                if overlap >= converted.len() {
+                    return Ok(Vec::new());
+                }
+                converted.drain(..overlap);
+                start = next;
+            }
+            self.pending_timestamp = Some(start);
         }
         self.pending.extend_from_slice(&converted);
 

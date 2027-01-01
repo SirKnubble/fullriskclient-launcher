@@ -43,6 +43,13 @@ function fetchDeduplicated<T>(key: string | undefined, fetcher: () => Promise<T>
   return promise;
 }
 
+export function prefetchAsyncResource<T>(key: string, fetcher: () => Promise<T>): void {
+  if (cache.has(key)) return;
+  fetchDeduplicated(key, fetcher)
+    .then((data) => cache.set(key, data))
+    .catch(() => undefined);
+}
+
 export function invalidateAsyncResource(keyPrefix: string): void {
   for (const map of [cache, inflight]) {
     for (const key of map.keys()) {
@@ -81,7 +88,10 @@ export function useAsyncResource<T>(
     const commit = (data: T) => {
       if (cacheKey !== undefined) cache.set(cacheKey, data);
       known = data;
-      if (alive) setState({ data, loading: false, error: null });
+      if (!alive) return;
+      setState((current) =>
+        current.data === data && !current.loading && !current.error ? current : { data, loading: false, error: null },
+      );
     };
 
     if (known !== undefined) {

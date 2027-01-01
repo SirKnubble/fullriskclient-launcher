@@ -1,212 +1,173 @@
 import { create } from 'zustand';
-import { invoke } from '@tauri-apps/api/core';
+import { getPrivateChats } from '../services/chat-service';
+import type { CallCard } from '../lib/voice-call';
+import { accountScope, forgetOnSwitch } from '../lib/account-scope';
 
-export interface ChatParticipant {
-  userId: string;
-  joinedAt: number;
-  role?: string;
-}
-
-export interface Chat {
-  _id: string;
-  participants: ChatParticipant[];
-  type?: string;
-  name?: string;
-  timestamp?: number;
-  groupAvatarUrl?: string;
-  unreadMessages?: number;
-  latestMessage?: ChatMessage;
-}
-
-export interface ChatMessageReaction {
+export interface ChatReaction {
   emoji: string;
-  reactor: string;
+  users: string[];
+}
+
+export interface ChatImage {
+  url: string;
+  previewUrl: string;
+  width: number;
+  height: number;
+}
+
+export interface ChatReply {
+  id: string;
+  senderId: string | null;
+  content: string;
+  deleted: boolean;
 }
 
 export interface ChatMessage {
-  _id: string;
+  id: string;
   chatId: string;
   senderId: string;
   content: string;
-  relatesTo?: string;
-  createdAt?: number;
-  sentAt?: number;
-  receivedAt?: number;
-  readAt?: number;
-  editedAt?: number;
-  deletedAt?: number;
-  reactions: ChatMessageReaction[];
-  timestamp?: number;
+  createdAt: number;
+  editedAt: number | null;
+  deleted: boolean;
+  replyTo: ChatReply | null;
+  reactions: ChatReaction[];
+  images: ChatImage[];
+  card: CallCard | { type: string } | null;
+  nonce?: string;
+}
+
+export interface LastMessage {
+  senderId: string;
+  content: string;
+  createdAt: number;
+  deleted: boolean;
+  imageCount: number;
+  card: ChatMessage["card"];
 }
 
 export interface ComputedChat {
-  _id: string;
-  participants: ChatParticipant[];
-  type?: string;
-  name?: string;
-  timestamp?: number;
-  groupAvatarUrl?: string;
-  unreadMessages: number;
-  latestMessage?: ChatMessage;
+  id: string;
+  members: string[];
+  name: string | null;
+  unread: number;
+  lastMessage: LastMessage | null;
+}
+
+export interface MessagePage {
+  messages: ChatMessage[];
+  next: string | null;
+}
+
+export interface SyncedMessages extends MessagePage {
+  older: ChatMessage[];
+  reset: boolean;
+}
+
+export function messageTime(message: { createdAt: number } | null | undefined): number {
+  return message?.createdAt ?? 0;
+}
+
+export function toLastMessage(message: ChatMessage): LastMessage {
+  return {
+    senderId: message.senderId,
+    content: message.content,
+    createdAt: message.createdAt,
+    deleted: message.deleted,
+    imageCount: message.images.length,
+    card: message.card,
+  };
+}
+
+export type ReadUpTo = Record<string, number>;
+
+const READ_KEY = 'norisk-chat-read';
+
+function loadReadUpTo(): ReadUpTo {
+  try {
+    const value = JSON.parse(localStorage.getItem(READ_KEY) ?? '{}');
+    return value && typeof value === 'object' ? value : {};
+  } catch {
+    return {};
+  }
+}
+
+function saveReadUpTo(readUpTo: ReadUpTo) {
+  try {
+    localStorage.setItem(READ_KEY, JSON.stringify(readUpTo));
+  } catch {
+  }
+}
+
+export function visibleUnread(chat: ComputedChat, me: string | undefined, readUpTo: ReadUpTo): number {
+  const count = chat.unread || 0;
+  if (count <= 0) return 0;
+  const latest = chat.lastMessage;
+  if (!latest || latest.deleted) return 0;
+  if (me && latest.senderId?.toLowerCase() === me.toLowerCase()) return 0;
+  const seen = readUpTo[chat.id];
+  if (seen !== undefined && messageTime(latest) <= seen) return 0;
+  return count;
 }
 
 interface ChatState {
-  activeChat: Chat | null;
-  activeFriend: { uuid: string; username: string } | null;
-  messages: ChatMessage[];
   chats: ComputedChat[];
-  isLoading: boolean;
-  typingUsers: Set<string>;
   error: string | null;
-
-  setActiveChat: (chat: Chat, friend: { uuid: string; username: string }) => void;
-  clearActiveChat: () => void;
+  readUpTo: ReadUpTo;
 
   loadChats: () => Promise<void>;
-  loadMessages: (chatId: string, page?: number) => Promise<void>;
-  sendMessage: (chatId: string, content: string, relatesTo?: string) => Promise<ChatMessage>;
-  editMessage: (messageId: string, content: string) => Promise<void>;
-  deleteMessage: (messageId: string) => Promise<void>;
-
-  sendTypingIndicator: (chatId: string) => Promise<void>;
-  addTypingUser: (chatId: string, uuid: string) => void;
-  removeTypingUser: (chatId: string, uuid: string) => void;
-
-  addMessage: (message: ChatMessage) => void;
-  updateMessage: (message: ChatMessage) => void;
-  removeMessage: (messageId: string) => void;
+  showStored: (chats: ComputedChat[]) => void;
+  markChatRead: (chatId: string, upTo: number) => void;
+  setLatestMessage: (chatId: string, message: ChatMessage) => void;
 }
 
 export const useChatStore = create<ChatState>((set, get) => ({
-  activeChat: null,
-  activeFriend: null,
-  messages: [],
   chats: [],
-  isLoading: false,
-  typingUsers: new Set(),
   error: null,
-
-  setActiveChat: (chat, friend) => {
-    set({ activeChat: chat, activeFriend: friend, messages: [] });
-  },
-
-  clearActiveChat: () => {
-    set({ activeChat: null, activeFriend: null, messages: [], typingUsers: new Set() });
-  },
+  readUpTo: loadReadUpTo(),
 
   loadChats: async () => {
+    const setCurrent = accountScope.untilNext(set);
     try {
-      const chats = await invoke<ComputedChat[]>('get_private_chats');
-      console.log("[ChatStore] loadChats response:", chats);
-      chats.forEach(c => {
-        console.log("[ChatStore] Chat:", c._id, "participants:", c.participants, "unreadMessages:", c.unreadMessages);
-      });
-      set({ chats });
+      const chats = await getPrivateChats();
+      setCurrent({ chats });
     } catch (e) {
-      set({ error: String(e) });
+      setCurrent({ error: String(e) });
     }
   },
 
-  loadMessages: async (chatId: string, page: number = 0) => {
-    set({ isLoading: true, error: null });
-    try {
-      const messages = await invoke<ChatMessage[]>('get_chat_messages', { chatId, page });
-      if (page === 0) {
-        set({ messages: messages.reverse(), isLoading: false });
-      } else {
-        set((s) => ({
-          messages: [...messages.reverse(), ...s.messages],
-          isLoading: false,
-        }));
-      }
-    } catch (e) {
-      set({ error: String(e), isLoading: false });
-    }
+  showStored: (chats) => {
+    if (get().chats.length === 0) set({ chats });
   },
 
-  sendMessage: async (chatId: string, content: string, relatesTo?: string) => {
-    try {
-      const message = await invoke<ChatMessage>('send_chat_message', {
-        chatId,
-        content,
-        relatesTo: relatesTo || null,
-      });
-      set((s) => ({ messages: [...s.messages, message] }));
-      return message;
-    } catch (e) {
-      set({ error: String(e) });
-      throw e;
-    }
+  markChatRead: (chatId: string, upTo: number) => {
+    const seen = get().readUpTo[chatId];
+    if (seen !== undefined && seen >= upTo) return;
+    const readUpTo = { ...loadReadUpTo(), [chatId]: upTo };
+    saveReadUpTo(readUpTo);
+    set({ readUpTo });
   },
 
-  editMessage: async (messageId: string, content: string) => {
-    try {
-      const message = await invoke<ChatMessage>('edit_chat_message', { messageId, content });
-      set((s) => ({
-        messages: s.messages.map((m) => (m._id === messageId ? message : m)),
-      }));
-    } catch (e) {
-      set({ error: String(e) });
-      throw e;
-    }
-  },
-
-  deleteMessage: async (messageId: string) => {
-    try {
-      await invoke('delete_chat_message', { messageId });
-      set((s) => ({
-        messages: s.messages.filter((m) => m._id !== messageId),
-      }));
-    } catch (e) {
-      set({ error: String(e) });
-      throw e;
-    }
-  },
-
-  sendTypingIndicator: async (chatId: string) => {
-    try {
-      await invoke('send_typing_indicator', { chatId });
-    } catch (e) {
-      console.error('Failed to send typing indicator:', e);
-    }
-  },
-
-  addTypingUser: (chatId: string, uuid: string) => {
-    const { activeChat } = get();
-    if (activeChat?._id === chatId) {
-      set((s) => ({
-        typingUsers: new Set([...s.typingUsers, uuid]),
-      }));
-    }
-  },
-
-  removeTypingUser: (chatId: string, uuid: string) => {
-    const { activeChat } = get();
-    if (activeChat?._id === chatId) {
-      set((s) => {
-        const newSet = new Set(s.typingUsers);
-        newSet.delete(uuid);
-        return { typingUsers: newSet };
-      });
-    }
-  },
-
-  addMessage: (message: ChatMessage) => {
-    const { activeChat } = get();
-    if (activeChat?._id === message.chatId) {
-      set((s) => ({ messages: [...s.messages, message] }));
-    }
-  },
-
-  updateMessage: (message: ChatMessage) => {
+  setLatestMessage: (chatId: string, message: ChatMessage) => {
     set((s) => ({
-      messages: s.messages.map((m) => (m._id === message._id ? message : m)),
-    }));
-  },
-
-  removeMessage: (messageId: string) => {
-    set((s) => ({
-      messages: s.messages.filter((m) => m._id !== messageId),
+      chats: s.chats.map((c) =>
+        c.id === chatId && messageTime(message) >= messageTime(c.lastMessage)
+          ? { ...c, lastMessage: toLastMessage(message) }
+          : c,
+      ),
     }));
   },
 }));
+
+forgetOnSwitch(useChatStore, ['readUpTo']);
+
+window.addEventListener('storage', (event) => {
+  if (event.key === READ_KEY) useChatStore.setState({ readUpTo: loadReadUpTo() });
+});
+
+export const findPrivateChat = (chats: ComputedChat[], friendUuid: string) => {
+  const friend = friendUuid.toLowerCase();
+  return chats.find(
+    (chat) => chat.members.length === 2 && chat.members.some((member) => member.toLowerCase() === friend),
+  );
+};

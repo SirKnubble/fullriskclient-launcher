@@ -8,6 +8,7 @@ use norisk_ipc::{CaptureError, CaptureToLauncher, ClipManifest, ErrorCode, SaveC
 use super::{AudioSelection, Engine, RETAIN_FOR};
 use crate::buffer::RingBuffer;
 use crate::encoder::video::TIME_BASE_DEN;
+use crate::writer::reserve_path;
 use crate::writer::{part_path, write_mp4, TrackInfo};
 
 const FRESH_ENOUGH_SECONDS: f64 = 5.0;
@@ -25,7 +26,7 @@ impl Engine {
         }
 
         if let Some(audio) = self.active.as_ref().and_then(|p| p.audio.as_ref()) {
-            audio.drain_mixer();
+            audio.drain_mixer(false);
         }
 
         let (pre, post) = (
@@ -132,7 +133,7 @@ impl Engine {
         let events = self.events.clone();
         let reason = request.reason;
 
-        std::thread::Builder::new()
+        let save = std::thread::Builder::new()
             .name("nrc-save".into())
             .spawn(move || match write_mp4(&clip, &path, &track, audio_track.as_slice()) {
                 Ok(written) => {
@@ -179,31 +180,11 @@ impl Engine {
                 }
             })
             .context("could not start the clip writer thread")?;
+        self.saves.retain(|save| !save.is_finished());
+        self.saves.push(save);
 
         Ok(())
     }
-}
-
-fn reserve_path(dir: &std::path::Path, stamp: &str, reason: &str) -> std::path::PathBuf {
-    let _ = std::fs::create_dir_all(dir);
-    let candidates = std::iter::once(format!("{stamp}_{reason}.mp4"))
-        .chain((2..=99).map(|attempt| format!("{stamp}_{reason}-{attempt}.mp4")));
-    for name in candidates {
-        let candidate = dir.join(name);
-        if !candidate.exists() && claim(&candidate) {
-            return candidate;
-        }
-    }
-
-    dir.join(format!("{stamp}_{reason}-{}.mp4", std::process::id()))
-}
-
-fn claim(destination: &std::path::Path) -> bool {
-    std::fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(part_path(destination))
-        .is_ok()
 }
 
 fn chrono_now() -> String {
@@ -250,45 +231,4 @@ fn plays_back(path: &std::path::Path) -> Result<()> {
         return Ok(());
     }
     anyhow::bail!("not one picture in it can be decoded")
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_second_clip_in_the_same_second_does_not_overwrite_the_first() {
-        let dir = std::env::temp_dir().join(format!("nrc-free-path-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).expect("temp dir");
-
-        let first = reserve_path(&dir, "1788803479", "clip");
-        assert_eq!(first.file_name().unwrap(), "1788803479_clip.mp4");
-        std::fs::write(&first, b"x").expect("write");
-
-        let second = reserve_path(&dir, "1788803479", "clip");
-        assert_ne!(second, first, "the first clip must survive the second");
-        assert_eq!(second.file_name().unwrap(), "1788803479_clip-2.mp4");
-        std::fs::write(&second, b"x").expect("write");
-
-        let third = reserve_path(&dir, "1788803479", "clip");
-        assert_eq!(third.file_name().unwrap(), "1788803479_clip-3.mp4");
-
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn a_second_clip_while_the_first_is_still_being_written_gets_its_own_name() {
-        let dir = std::env::temp_dir().join(format!("nrc-reserve-path-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).expect("temp dir");
-
-        let first = reserve_path(&dir, "1788803479", "clip");
-        let second = reserve_path(&dir, "1788803479", "clip");
-
-        assert_ne!(second, first, "both writers would share one temporary file");
-        assert_eq!(second.file_name().unwrap(), "1788803479_clip-2.mp4");
-
-        let _ = std::fs::remove_dir_all(&dir);
-    }
 }

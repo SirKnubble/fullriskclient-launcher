@@ -1,7 +1,11 @@
+use crate::utils::api_base::api_url;
+#[cfg(desktop)]
 use crate::integrations::norisk_packs::NoriskModpacksConfig;
+#[cfg(desktop)]
 use crate::integrations::norisk_versions::NoriskVersionsConfig;
 use crate::minecraft::auth::minecraft_auth::NoRiskToken;
 use crate::minecraft::dto::norisk_meta::NoriskAssets;
+#[cfg(desktop)]
 use crate::state::process_state::ProcessMetadata;
 use crate::{
     error::{AppError, Result},
@@ -15,6 +19,7 @@ use serde_json;
 use std::collections::HashMap;
 use uuid::Uuid;
 
+#[cfg(desktop)]
 #[derive(Serialize, Deserialize, Debug)]
 #[serde(rename_all = "camelCase")]
 pub struct CrashlogDto {
@@ -130,27 +135,44 @@ pub struct UniquePlayersResponse {
     pub computed_at_ms: i64,
 }
 
+#[derive(Serialize, Deserialize, Debug, Clone)]
+pub struct LauncherTheme {
+    pub id: String,
+    pub name: String,
+    pub accent: String,
+    pub background: LauncherThemeBackground,
+    pub effect: Option<String>,
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone)]
+pub struct LauncherThemeBackground {
+    pub kind: String,
+    pub url: String,
+}
+
+#[derive(Deserialize, Debug, Clone)]
+pub struct ReviewLogin {
+    pub value: String,
+    pub uuid: Uuid,
+    pub username: String,
+}
+
+pub fn review_login_error(status: u16) -> AppError {
+    let message = match status {
+        401 => "Wrong review code.",
+        404 => "Review login is not available right now.",
+        429 => "Too many tries. Please wait a moment and try again.",
+        _ => "Review login failed. Please try again later.",
+    };
+    AppError::AccountError(message.to_string())
+}
+
 pub struct NoRiskApi;
 
 impl NoRiskApi {
-    pub fn new() -> Self {
-        Self
-    }
-
-    pub fn get_api_base(is_experimental: bool) -> String {
-        if is_experimental {
-            trace!("[NoRisk API] Using experimental API endpoint");
-            String::from("https://api-staging.norisk.gg/api/v1")
-        } else {
-            trace!("[NoRisk API] Using production API endpoint");
-            String::from("https://api.norisk.gg/api/v1")
-        }
-    }
-
     /// Request a new server ID from NoRisk API for secure authentication
     pub async fn request_server_id(is_experimental: bool) -> Result<ServerIdResponse> {
-        let base_url = Self::get_api_base(is_experimental);
-        let url = format!("{}/launcher/auth/request-server-id", base_url);
+        let url = api_url(is_experimental, "launcher/auth/request-server-id");
 
         trace!("[NoRisk API] Requesting new server ID");
         trace!("[NoRisk API] Full URL: {}", url);
@@ -172,51 +194,13 @@ impl NoRiskApi {
         Ok(server_response)
     }
 
-    pub async fn post_from_norisk_endpoint_with_parameters<T: for<'de> Deserialize<'de>>(
-        endpoint: &str,
-        norisk_token: &str,
-        params: &str,
-        extra_params: Option<HashMap<&str, &str>>,
-        is_experimental: bool,
-    ) -> Result<T> {
-        let base_url = Self::get_api_base(is_experimental);
-        let url = format!("{}/{}", base_url, endpoint);
-
-        trace!("[NoRisk API] Making request to endpoint: {}", endpoint);
-        trace!("[NoRisk API] Full URL: {}", url);
-
-        let mut query_params: HashMap<&str, &str> = HashMap::new();
-        if !params.is_empty() {
-            query_params.insert("params", params);
-            trace!("[NoRisk API] Added base params: {}", params);
-        }
-
-        if let Some(extra) = extra_params {
-            for (key, value) in extra {
-                query_params.insert(key, value);
-                trace!("[NoRisk API] Added extra param: {} = {}", key, value);
-            }
-        }
-
-        trace!(
-            "[NoRisk API] Sending POST request with {} parameters",
-            query_params.len()
-        );
-        nrc_post(url)
-            .bearer(norisk_token)
-            .query(&query_params)
-            .json::<T>(endpoint)
-            .await
-    }
-
     pub async fn get_from_norisk_endpoint_with_parameters<T: for<'de> Deserialize<'de>>(
         endpoint: &str,
         norisk_token: &str,
         extra_params: Option<HashMap<&str, &str>>,
         is_experimental: bool,
     ) -> Result<T> {
-        let base_url = Self::get_api_base(is_experimental);
-        let url = format!("{}/{}", base_url, endpoint);
+        let url = api_url(is_experimental, &endpoint);
 
         trace!("[NoRisk API] Making GET request to endpoint: {}", endpoint);
         trace!("[NoRisk API] Full URL: {}", url);
@@ -238,8 +222,7 @@ impl NoRiskApi {
         extra_params: Option<HashMap<&str, &str>>,
         is_experimental: bool,
     ) -> Result<String> {
-        let base_url = Self::get_api_base(is_experimental);
-        let url = format!("{}/{}", base_url, endpoint);
+        let url = api_url(is_experimental, &endpoint);
 
         trace!(
             "[NoRisk API] Making DELETE request to endpoint: {}",
@@ -321,8 +304,7 @@ impl NoRiskApi {
         }
 
         // Step 3: Call NoRisk API v2 (server will verify with has_joined)
-        let base_url = Self::get_api_base(is_experimental);
-        let url = format!("{}/launcher/auth/validate/v2", base_url);
+        let url = api_url(is_experimental, "launcher/auth/validate/v2");
 
         debug!("[NoRisk API] Step 3: Making POST request to auth/validate/v2 endpoint");
         trace!("[NoRisk API] Full URL: {}", url);
@@ -342,27 +324,22 @@ impl NoRiskApi {
             .await
     }
 
-    pub async fn request_from_norisk_endpoint<T: for<'de> Deserialize<'de>>(
-        endpoint: &str,
-        norisk_token: &str,
-        request_uuid: &str,
-        is_experimental: bool,
-    ) -> Result<T> {
-        debug!(
-            "[NoRisk API] Request from endpoint: {} with UUID: {}",
-            endpoint, request_uuid
-        );
-        let mut extra_params = HashMap::new();
-        extra_params.insert("uuid", request_uuid);
-
-        Self::post_from_norisk_endpoint_with_parameters(
-            endpoint,
-            norisk_token,
-            "",
-            Some(extra_params),
-            is_experimental,
-        )
+    pub async fn review_login(code: &str, system_id: &str, is_experimental: bool) -> Result<ReviewLogin> {
+        let url = api_url(is_experimental, "launcher/auth/review");
+        let response = nrc_post(url)
+            .query(&[("hwid", system_id)])
+            .json_body(&serde_json::json!({ "code": code }))
+            .send("NoRisk review login")
+            .await?;
+        let status = response.status();
+        if !status.is_success() {
+            info!("[NoRisk API] Review login rejected with status {}", status.as_u16());
+            return Err(review_login_error(status.as_u16()));
+        }
+        response
+            .json::<ReviewLogin>()
             .await
+            .map_err(|_| review_login_error(status.as_u16()))
     }
 
     pub async fn get_from_norisk_endpoint<T: for<'de> Deserialize<'de>>(
@@ -404,6 +381,7 @@ impl NoRiskApi {
             .await
     }
 
+    #[cfg(desktop)]
     /// Fetches the complete modpack configuration from the NoRisk API.
     /// Uses v3 endpoint with Git-based config storage.
     pub async fn get_modpacks(
@@ -418,6 +396,7 @@ impl NoRiskApi {
             .await
     }
 
+    #[cfg(desktop)]
     /// Fetches the standard version profiles from the NoRisk API.
     pub async fn get_standard_versions(
         norisk_token: &str,
@@ -513,6 +492,7 @@ impl NoRiskApi {
             .await
     }
 
+    #[cfg(desktop)]
     /// Analyze a crash log; returns the launcher verdict (CrashCheckResult JSON). Served by the
     /// discord-bot API (same route also lives in core-backend; base can be switched later).
     pub async fn check_crash_log(
@@ -521,11 +501,10 @@ impl NoRiskApi {
         request_uuid: &str,
         is_experimental: bool,
     ) -> Result<serde_json::Value> {
-        let base_url = if is_experimental {
-            "https://discord-api-staging.norisk.gg/api/v1/discord"
-        } else {
-            "https://discord-api.norisk.gg/api/v1/discord"
-        };
+        let base_url = format!(
+            "{}/discord",
+            crate::utils::api_base::service_base(is_experimental, "discord-api")
+        );
         let endpoint = "crashlog/check";
         let url = format!("{}/{}", base_url, endpoint);
 
@@ -544,9 +523,8 @@ impl NoRiskApi {
         request_uuid: &str,
         is_experimental: bool,
     ) -> Result<String> {
-        let base_url = Self::get_api_base(is_experimental);
         let endpoint = "mcreal/user/mobileAppToken";
-        let url = format!("{}/{}", base_url, endpoint);
+        let url = api_url(is_experimental, &endpoint);
 
         info!("[NoRisk API] Requesting mcreal app token");
         trace!("[NoRisk API] Full URL: {}", url);
@@ -563,9 +541,8 @@ impl NoRiskApi {
         player_uuid: &str,
         is_experimental: bool,
     ) -> Result<Vec<String>> {
-        let base_url = Self::get_api_base(is_experimental);
         let endpoint = "core/permissions";
-        let url = format!("{}/{}", base_url, endpoint);
+        let url = api_url(is_experimental, &endpoint);
 
         trace!("[NoRisk API] Requesting user permissions for {}", player_uuid);
         trace!("[NoRisk API] Full URL: {}", url);
@@ -582,9 +559,8 @@ impl NoRiskApi {
         request_uuid: &str,
         is_experimental: bool,
     ) -> Result<String> {
-        let base_url = Self::get_api_base(is_experimental);
         let endpoint = "mcreal/user/mobileAppToken/reset";
-        let url = format!("{}/{}", base_url, endpoint);
+        let url = api_url(is_experimental, &endpoint);
 
         info!("[NoRisk API] Resetting mcreal app token");
         trace!("[NoRisk API] Full URL: {}", url);
@@ -593,6 +569,16 @@ impl NoRiskApi {
             .bearer(norisk_token)
             .query(&[("uuid", request_uuid)])
             .text("McReal app token reset")
+            .await
+    }
+
+    pub async fn get_owned_themes(norisk_token: &str, is_experimental: bool) -> Result<Vec<LauncherTheme>> {
+        let url = api_url(is_experimental, "launcher/themes/owned");
+        trace!("[NoRisk API] Full URL: {}", url);
+
+        nrc_get(url)
+            .bearer(norisk_token)
+            .json::<Vec<LauncherTheme>>("NoRisk owned themes")
             .await
     }
 
@@ -606,9 +592,8 @@ impl NoRiskApi {
             "[NoRisk API] Fetching advent calendar. Experimental: {}",
             is_experimental
         );
-        let base_url = Self::get_api_base(is_experimental);
         let endpoint = "core/advent/calendar";
-        let url = format!("{}/{}", base_url, endpoint);
+        let url = api_url(is_experimental, &endpoint);
 
         trace!("[NoRisk API] Making GET request to endpoint: {}", endpoint);
         trace!("[NoRisk API] Full URL: {}", url);
@@ -630,9 +615,8 @@ impl NoRiskApi {
         request_uuid: &str,
         is_experimental: bool,
     ) -> Result<AdventCalendarDay> {
-        let base_url = Self::get_api_base(is_experimental);
         let endpoint = format!("core/advent/claim/{}", tag);
-        let url = format!("{}/{}", base_url, endpoint);
+        let url = api_url(is_experimental, &endpoint);
 
         debug!(
             "[NoRisk API] Claiming advent calendar day {}",
@@ -659,8 +643,7 @@ impl NoRiskApi {
         account_id: Uuid,
         is_experimental: bool,
     ) -> Result<()> {
-        let base_url = Self::get_api_base(is_experimental);
-        let url = format!("{}/launcher/referral/report", base_url);
+        let url = api_url(is_experimental, "launcher/referral/report");
 
         info!("[NoRisk API] Reporting referral code: {} for account: {}", code, account_id);
         trace!("[NoRisk API] Full URL: {}", url);
@@ -683,8 +666,7 @@ impl NoRiskApi {
     /// Get information about a referral code (public endpoint, no auth required).
     /// Used to display referrer info in the UI before login.
     pub async fn get_referral_info(code: &str, is_experimental: bool) -> Result<ReferralInfo> {
-        let base_url = Self::get_api_base(is_experimental);
-        let url = format!("{}/launcher/referral/info", base_url);
+        let url = api_url(is_experimental, "launcher/referral/info");
 
         info!("[NoRisk API] Fetching referral info for code: {}", code);
         trace!("[NoRisk API] Full URL: {}", url);
@@ -701,8 +683,7 @@ impl NoRiskApi {
         request_uuid: &str,
         is_experimental: bool,
     ) -> Result<Vec<UserNotification>> {
-        let base_url = Self::get_api_base(is_experimental);
-        let url = format!("{}/core/notifications", base_url);
+        let url = api_url(is_experimental, "core/notifications");
 
         trace!("[NoRisk API] Fetching notifications from: {}", url);
 
@@ -719,8 +700,7 @@ impl NoRiskApi {
         request_uuid: &str,
         is_experimental: bool,
     ) -> Result<()> {
-        let base_url = Self::get_api_base(is_experimental);
-        let url = format!("{}/core/notifications/read/all", base_url);
+        let url = api_url(is_experimental, "core/notifications/read/all");
 
         debug!("[NoRisk API] Marking all notifications as read");
 
@@ -740,8 +720,7 @@ impl NoRiskApi {
         request_uuid: &str,
         is_experimental: bool,
     ) -> Result<()> {
-        let base_url = Self::get_api_base(is_experimental);
-        let url = format!("{}/core/notifications/read", base_url);
+        let url = api_url(is_experimental, "core/notifications/read");
         debug!(
             "[NoRisk API] Marking notification {} as read",
             notification_id
@@ -760,8 +739,7 @@ impl NoRiskApi {
         session_id: &str,
         is_experimental: bool,
     ) -> Result<()> {
-        let base_url = Self::get_api_base(is_experimental);
-        let url = format!("{}/launcher/auth/bridge/confirm", base_url);
+        let url = api_url(is_experimental, "launcher/auth/bridge/confirm");
 
         debug!(
             "[NoRisk API] Confirming auth bridge session: {}",
@@ -779,8 +757,7 @@ impl NoRiskApi {
     /// Public stats endpoint — no authentication required. Backend caches the
     /// underlying Mongo count for 30 minutes.
     pub async fn get_unique_players_24h(is_experimental: bool) -> Result<UniquePlayersResponse> {
-        let base_url = Self::get_api_base(is_experimental);
-        let url = format!("{}/core/stats/uniquePlayers24h", base_url);
+        let url = api_url(is_experimental, "core/stats/uniquePlayers24h");
 
         debug!("[NoRisk API] GET {}", url);
 

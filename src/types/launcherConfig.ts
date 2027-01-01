@@ -1,6 +1,8 @@
 // This file is auto-generated from the Rust sources. Do not edit manually.
 // Corresponding Rust file: src-tauri/src/state/config_state.rs
 
+import type { StreamerModeSetting } from "../lib/streamer-mode";
+
 export interface Hooks {
   pre_launch: string | null; // Option<String>
   wrapper: string | null; // Option<String>
@@ -65,8 +67,10 @@ export const CUSTOM_RESOLUTIONS: ReadonlyArray<{ width: number; height: number; 
   { width: 854, height: 480, label: "480p" },
   { width: 1280, height: 720, label: "720p" },
   { width: 1920, height: 1080, label: "1080p" },
+  { width: 2560, height: 1440, label: "1440p" },
+  { width: 3840, height: 2160, label: "4K" },
 ];
-export const CUSTOM_FPS: readonly number[] = [24, 30, 60, 120, 144];
+export const CUSTOM_FPS: readonly number[] = [24, 30, 60, 120, 144, 240];
 export const CUSTOM_BITRATES_KBPS: readonly number[] = [
   3_000, 5_000, 7_000, 10_000, 15_000, 20_000, 25_000, 30_000, 50_000, 70_000, 100_000,
 ];
@@ -89,6 +93,7 @@ export interface ClipConfig {
   microphone_device_id: string | null;
   microphone_volume: number;
   microphone_denoise: boolean;
+  microphone_mono: boolean;
   excluded_audio_executable: string | null;
   output_dir: string | null;
   max_storage_gb: number;
@@ -145,9 +150,32 @@ export interface CaptureStatus {
   supports_game_only_audio: boolean;
 }
 
+export type SandboxMode = "never" | "always" | "unknown_mods";
+
+export const SANDBOX_MODES: SandboxMode[] = ["never", "unknown_mods", "always"];
+
+export interface SandboxSettings {
+  mode: SandboxMode;
+  allow_network: boolean;
+  allow_downloads: boolean;
+  allow_documents: boolean;
+  extra_paths: string[];
+}
+
+export type SandboxOverrides = { [K in keyof SandboxSettings]?: SandboxSettings[K] | null };
+
+export const DEFAULT_SANDBOX_SETTINGS: SandboxSettings = {
+  mode: "never",
+  allow_network: true,
+  allow_downloads: true,
+  allow_documents: false,
+  extra_paths: [],
+};
+
 export interface LauncherConfig {
   version: number; // u32
   is_experimental: boolean;
+  dev_server: string | null;
   auto_check_updates: boolean;
   concurrent_downloads: number; // usize
   enable_discord_presence: boolean;
@@ -158,8 +186,10 @@ export interface LauncherConfig {
   hooks: Hooks;
   hide_on_process_start: boolean;
   close_to_tray: boolean;
+  sandbox: SandboxSettings;
   global_memory_settings: MemorySettings;
-  global_custom_jvm_args: string | null; // Option<String> - Global JVM args for standard profiles
+  use_global_jvm_args: boolean;
+  global_jvm_args: string;
   custom_game_directory: string | null; // Option<PathBuf>
   enable_analytics: boolean;
   use_browser_based_login: boolean;
@@ -167,9 +197,20 @@ export interface LauncherConfig {
   referral_state: ReferralState | null; // Referral tracking state
   last_played_profile: string | null; // Option<Uuid>
   pack_rollout_override: "auto" | "off" | "on";
-  dismissed_standard_profile_ids: string[];
   clips: ClipConfig;
   log_level: LogLevel;
+  streamer_mode: StreamerModeSetting;
+  voice: VoiceConfig;
+}
+
+export interface VoiceConfig {
+  input_device: string | null;
+  output_device: string | null;
+  input_volume: number;
+  output_volume: number;
+  noise_suppression: boolean;
+  threshold_db: number;
+  sound_volume: number;
 }
 
 export type LogLevel = "error" | "warn" | "info" | "debug" | "trace";
