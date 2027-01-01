@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+﻿import { useCallback, useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Icon } from "@iconify/react";
 import { useInView } from "react-intersection-observer";
@@ -15,6 +15,8 @@ export function NewsSection({ className }: { className?: string }) {
   const { t } = useTranslation();
   const accentColor = useThemeStore((state) => state.accentColor);
   const locale = newsLocale(useThemeStore((state) => state.language));
+  const uiStylePreset = useThemeStore((state) => state.uiStylePreset);
+  const isFullRiskStyle = uiStylePreset === "fullrisk";
 
   const { items, page, totalPages, error, setFirstPage, appendPage, setError } = useNewsStore();
   const [loadingMore, setLoadingMore] = useState(false);
@@ -121,8 +123,14 @@ export function NewsSection({ className }: { className?: string }) {
   };
 
   return (
-    <div className={cn("h-full flex flex-col", className)}>
-      <AdventCalendarLink />
+    <div
+      className={cn(
+        "h-full flex flex-col",
+        isFullRiskStyle && "overflow-hidden",
+        className,
+      )}
+    >
+      {!isFullRiskStyle && <AdventCalendarLink />}
       <div className="flex-1 flex flex-col overflow-y-auto overflow-x-hidden no-scrollbar relative">
         {renderContent()}
 

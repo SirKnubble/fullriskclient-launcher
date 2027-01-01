@@ -25,6 +25,7 @@ interface ProfileContextMenuProps {
   onDuplicate: () => void;
   onOpenFolder: () => void;
   onCreateDesktopShortcut: () => void;
+  onShare: () => void;
   onExport: () => void;
   onOpenSettings: () => void;
   onRepair?: () => void;
@@ -90,6 +91,7 @@ export const ProfileContextMenu = forwardRef<
     onDuplicate,
     onOpenFolder,
     onCreateDesktopShortcut,
+    onShare,
     onExport,
     onOpenSettings,
     onRepair,
@@ -268,6 +270,18 @@ export const ProfileContextMenu = forwardRef<
           <Icon icon="solar:export-bold" className="w-5 h-5 text-white" />
           <span className="font-minecraft-ten text-base text-white/80">
             {t("profiles.exportProfile")}
+          </span>
+        </li>
+        <li
+          className="px-4 py-2.5 flex items-center gap-3 hover:bg-white/10 cursor-pointer transition-colors duration-150"
+          onClick={(e) => {
+            e.stopPropagation();
+            handleAction(onShare);
+          }}
+        >
+          <Icon icon="solar:share-bold" className="w-5 h-5 text-white" />
+          <span className="font-minecraft-ten text-base text-white/80">
+            Share
           </span>
         </li>
         <li

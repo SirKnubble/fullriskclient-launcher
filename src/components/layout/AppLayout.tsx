@@ -39,6 +39,7 @@ import { isMobile } from "../../lib/platform";
 import { McRealOverlay } from "../mcreal/McRealOverlay";
 import { useMcRealOverlayStore } from "../../store/mcreal-overlay-store";
 import { perAccount } from "../account/perAccount";
+import { FullRiskTopNavbar } from "../navigation/FullRiskTopNavbar";
 
 const AccountSocialsModal = perAccount(SocialsModal);
 
@@ -77,20 +78,30 @@ export function AppLayout({
     if (!isMobile) void refreshClips();
   }, [refreshClips]);
 
-  const navItems = [
-    { id: "play", icon: "solar:play-bold", label: t("nav.play") },
-    { id: "profiles", icon: "solar:user-id-bold", label: t("nav.profiles") },
-    { id: "servers", icon: "solar:server-bold", label: "Servers" },
-    { id: "mods", icon: "solar:widget-bold", label: t("nav.mods") },
-    { id: "skins", icon: "solar:emoji-funny-circle-bold", label: t("nav.skins") },
-    { id: "capes", icon: "solar:shop-bold", label: t("nav.capes") },
-    ...(clipsEnabled
-      ? [{ id: "clips", icon: "solar:videocamera-record-bold", label: t("nav.clips") }]
-      : []),
-    // DISABLED: Advent Calendar (seasonal feature)
-    // { id: "advent-calendar", icon: "solar:gift-bold", label: t("nav.advent") },
-    { id: "settings", icon: "solar:settings-bold", label: t("nav.settings"), isAction: true },
-  ];
+  const { uiStylePreset } = useThemeStore();
+  const isFullRiskStyle = uiStylePreset === "fullrisk";
+  const navItems = isFullRiskStyle
+    ? [
+        { id: "skins", icon: "solar:emoji-funny-circle-bold", label: t("nav.skins") },
+        { id: "capes", icon: "solar:shop-bold", label: "cape" },
+        { id: "servers", icon: "solar:server-bold", label: "servers" },
+        { id: "play", icon: "solar:play-bold", label: t("nav.play") },
+        { id: "profiles", icon: "solar:user-id-bold", label: t("nav.profiles") },
+        { id: "mods", icon: "solar:widget-bold", label: "addons" },
+        { id: "settings", icon: "solar:settings-bold", label: t("nav.settings"), isAction: true },
+      ]
+    : [
+        { id: "play", icon: "solar:play-bold", label: t("nav.play") },
+        { id: "profiles", icon: "solar:user-id-bold", label: t("nav.profiles") },
+        { id: "servers", icon: "solar:server-bold", label: "Servers" },
+        { id: "mods", icon: "solar:widget-bold", label: t("nav.mods") },
+        { id: "skins", icon: "solar:emoji-funny-circle-bold", label: t("nav.skins") },
+        { id: "capes", icon: "solar:shop-bold", label: t("nav.capes") },
+        ...(clipsEnabled
+          ? [{ id: "clips", icon: "solar:videocamera-record-bold", label: t("nav.clips") }]
+          : []),
+        { id: "settings", icon: "solar:settings-bold", label: t("nav.settings"), isAction: true },
+      ];
   const { accentColor: themeAccentColor } = useThemeStore();
   const { loadCurrentUser, loadFriends, loadPendingRequests } = useFriendsStore();
   const { loadChats } = useChatStore();
@@ -152,32 +163,47 @@ export function AppLayout({
   return (
     <div
       ref={launcherRef}
-      className="h-screen w-full bg-black/50 border-2 overflow-hidden relative isolate flex shadow-[0_0_25px_rgba(0,0,0,0.4)]"
+      className={
+        isFullRiskStyle
+          ? "h-screen w-full overflow-hidden relative isolate flex"
+          : "h-screen w-full bg-black/50 border-2 overflow-hidden relative isolate flex shadow-[0_0_25px_rgba(0,0,0,0.4)]"
+      }
       style={{
         ...surfaceStyle,
-        borderColor: `${themeAccentColor.value}30`,
-        boxShadow: `0 0 15px ${themeAccentColor.value}30, inset 0 0 10px ${themeAccentColor.value}20`,
+        borderColor: isFullRiskStyle ? undefined : `${themeAccentColor.value}30`,
+        boxShadow: isFullRiskStyle
+          ? "none"
+          : `0 0 15px ${themeAccentColor.value}30, inset 0 0 10px ${themeAccentColor.value}20`,
       }}
     >
       <BorderGlowEffects accentColor={themeAccentColor.value} />
       {mcRealOpen && <McRealOverlay onClose={closeMcReal} />}
 
-      <VerticalNavbar
-        items={navItems}
-        activeItem={activeTab}
-        onItemClick={onNavChange}
-        className="h-full border-r-2 z-10"
-        version={appConfig.version}
-      />
+      {!isFullRiskStyle && (
+        <VerticalNavbar
+          items={navItems}
+          activeItem={activeTab}
+          onItemClick={onNavChange}
+          className="h-full border-r-2 z-10"
+          version={appConfig.version}
+        />
+      )}
 
       <div className="flex-1 flex flex-col h-full overflow-hidden">
         <HeaderBar />
+        {isFullRiskStyle && (
+          <FullRiskTopNavbar
+            items={navItems.map(({ id, label }) => ({ id, label }))}
+            activeItem={activeTab}
+            onItemClick={onNavChange}
+          />
+        )}
 
         <div className="flex-1 relative overflow-hidden">
           <LauncherBackdrop activeTab={activeTab} showEffects={shouldShowEffects} />
 
           <div className="relative z-10 h-full overflow-hidden custom-scrollbar">
-            <AdRailLayout>{children}</AdRailLayout>
+            <AdRailLayout hideRail={activeTab === "servers"}>{children}</AdRailLayout>
           </div>
         </div>
       </div>
@@ -227,6 +253,8 @@ function BorderGlowEffects({ accentColor }: { accentColor: string }) {
 function HeaderBar() {
   const { t } = useTranslation();
   const accentColor = useThemeStore((state) => state.accentColor);
+  const uiStylePreset = useThemeStore((state) => state.uiStylePreset);
+  const isFullRiskStyle = uiStylePreset === "fullrisk";
   const [appVersion, setAppVersion] = useState<string | null>(null);
   const [availableUpdate, setAvailableUpdate] = useState<LauncherUpdate | null>(null);
   const [isUpdating, setIsUpdating] = useState(false);
@@ -303,18 +331,30 @@ function HeaderBar() {
 
   return (
     <div
-      className="flat-surface h-20 flex-shrink-0 border-b-2 flex items-center justify-between px-8 z-10"
+      className={
+        isFullRiskStyle
+          ? "h-[68px] flex-shrink-0 border-b-[3px] flex items-center justify-between px-8 z-10"
+          : "flat-surface h-20 flex-shrink-0 border-b-2 flex items-center justify-between px-8 z-10"
+      }
       style={{
-        borderColor: `${accentColor.value}40`,
-        backgroundColor: `rgba(${Number.parseInt(accentColor.value.slice(1, 3), 16)}, ${Number.parseInt(
-          accentColor.value.slice(3, 5),
-          16,
-        )}, ${Number.parseInt(accentColor.value.slice(5, 7), 16)}, 0.01)`,
+        borderColor: isFullRiskStyle ? `${accentColor.value}80` : `${accentColor.value}40`,
+        background: isFullRiskStyle
+          ? "linear-gradient(180deg, rgba(34,33,38,0.98) 0%, rgba(26,25,28,0.98) 100%)"
+          : undefined,
+        backgroundColor: isFullRiskStyle
+          ? undefined
+          : `rgba(${Number.parseInt(accentColor.value.slice(1, 3), 16)}, ${Number.parseInt(
+              accentColor.value.slice(3, 5),
+              16,
+            )}, ${Number.parseInt(accentColor.value.slice(5, 7), 16)}, 0.01)`,
+        boxShadow: isFullRiskStyle
+          ? "inset 0 -1px 0 rgba(255,255,255,0.05), 0 4px 0 rgba(0,0,0,0.22)"
+          : undefined,
       }}
       data-tauri-drag-region
     >
       <div className="flex shrink-0 items-center gap-4" data-tauri-drag-region>
-        <NavigationHistory />
+        {!isFullRiskStyle && <NavigationHistory />}
 
         <div className="flex flex-col items-start">
           <div className="flex items-center gap-3">
@@ -322,7 +362,7 @@ function HeaderBar() {
               className="font-smallcaps text-2xl tracking-wider font-bold text-shadow"
               data-tauri-drag-region
             >
-              NoRiskClient
+              {isFullRiskStyle ? "fullriskclient" : "NoRiskClient"}
             </h1>
             {availableUpdate && (
               <Tooltip content={isUpdating ? t('header.update.tooltip_updating') : t(updateTooltip(availableUpdate), { version: availableUpdate.version })}>

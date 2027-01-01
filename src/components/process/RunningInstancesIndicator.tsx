@@ -6,6 +6,7 @@ import * as ProcessService from "../../services/process-service";
 import type { ProcessMetadata } from "../../types/processState";
 import { Button } from "../ui/./buttons/Button";
 import { invoke } from "@tauri-apps/api/core";
+import { useThemeStore } from "../../store/useThemeStore";
 
 interface RunningInstancesIndicatorProps {
   className?: string;
@@ -15,6 +16,7 @@ export function RunningInstancesIndicator({
   className,
 }: RunningInstancesIndicatorProps) {
   const { t } = useTranslation();
+  const isFullRiskStyle = useThemeStore((state) => state.uiStylePreset === "fullrisk");
   const [processes, setProcesses] = useState<ProcessMetadata[]>([]);
   const [isLoading, setIsLoading] = useState<boolean>(true);
 
@@ -54,20 +56,37 @@ export function RunningInstancesIndicator({
   return (
     <div className={cn("relative", className)}>
       <div className="relative">
-        <Button
-          variant={hasInstances ? "success" : "flat"}
-          size="sm"
-          onClick={handleOpenLogWindow}
-          icon={<Icon icon="solar:monitor-bold" className="w-4 h-4" />}
-          className="h-10 max-w-full"
-          contentClassName="truncate"
-        >
-          {isLoading && instanceCount === 0
-            ? t('instances.loading')
-            : instanceCount === 0
-              ? t('instances.no_instances')
-              : `${instanceCount} ${t('common.instance', { count: instanceCount })}`}
-        </Button>
+        {isFullRiskStyle ? (
+          <button
+            type="button"
+            onClick={handleOpenLogWindow}
+            className="h-10 max-w-full flex items-center gap-2 text-white/70 hover:text-white transition-colors"
+          >
+            <Icon icon="solar:monitor-bold" className="w-4 h-4 shrink-0" />
+            <span className="truncate font-smallcaps text-sm">
+              {isLoading && instanceCount === 0
+                ? t('instances.loading')
+                : instanceCount === 0
+                  ? t('instances.no_instances')
+                  : `${instanceCount} ${t('common.instance', { count: instanceCount })}`}
+            </span>
+          </button>
+        ) : (
+          <Button
+            variant={hasInstances ? "success" : "flat"}
+            size="sm"
+            onClick={handleOpenLogWindow}
+            icon={<Icon icon="solar:monitor-bold" className="w-4 h-4" />}
+            className="h-10 max-w-full"
+            contentClassName="truncate"
+          >
+            {isLoading && instanceCount === 0
+              ? t('instances.loading')
+              : instanceCount === 0
+                ? t('instances.no_instances')
+                : `${instanceCount} ${t('common.instance', { count: instanceCount })}`}
+          </Button>
+        )}
       </div>
     </div>
   );

@@ -1,6 +1,7 @@
 import { useState, type CSSProperties } from "react";
 import { Icon } from "@iconify/react";
 import { cn } from "../../lib/utils";
+import { useThemeStore } from "../../store/useThemeStore";
 
 interface NewsCardProps {
   title: string;
@@ -10,6 +11,8 @@ interface NewsCardProps {
 }
 
 export function NewsCard({ title, imageUrl, accent, onOpen }: NewsCardProps) {
+  const uiStylePreset = useThemeStore((state) => state.uiStylePreset);
+  const isFullRiskStyle = uiStylePreset === "fullrisk";
   const [failedUrl, setFailedUrl] = useState<string | null>(null);
   const showImage = Boolean(imageUrl) && imageUrl !== failedUrl;
   const Wrapper = onOpen ? "button" : "div";
@@ -39,7 +42,10 @@ export function NewsCard({ title, imageUrl, accent, onOpen }: NewsCardProps) {
       </span>
       <span
         className={cn(
-          "relative block w-full overflow-hidden rounded-lg border-2 border-white/10 pt-[56.25%] transition-all duration-300 ease-out",
+          "relative block w-full overflow-hidden pt-[56.25%] transition-all duration-300 ease-out",
+          isFullRiskStyle
+            ? "border-[3px] border-white/10"
+            : "rounded-lg border-2 border-white/10",
           onOpen &&
             "group-hover:border-[var(--news-accent)] group-hover:shadow-[0_6px_18px_-4px_var(--news-accent)] group-focus-visible:border-[var(--news-accent)] motion-safe:group-hover:-translate-y-0.5 group-active:translate-y-0 group-active:scale-[0.98]",
         )}

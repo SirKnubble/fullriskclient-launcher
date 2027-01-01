@@ -13,10 +13,13 @@ import { PlayRetroGrid } from "../effects/PlayRetroGrid";
 import { ReferralBanner } from "../ui/ReferralBanner";
 import { setDiscordState } from "../../utils/discordRpc";
 import { useTranslation } from "react-i18next";
+import { useThemeStore } from "../../store/useThemeStore";
 
 
 export function PlayTab() {
   const { t } = useTranslation();
+  const uiStylePreset = useThemeStore((state) => state.uiStylePreset);
+  const isFullRiskStyle = uiStylePreset === "fullrisk";
   const {
     profiles,
     selectedProfile: storeSelectedProfile,
@@ -50,8 +53,14 @@ export function PlayTab() {
 
 
   return (
-    <div className="flex h-full relative">
-      <div className="flex-grow flex flex-col items-center justify-center p-8 relative z-15">
+    <div className={isFullRiskStyle ? "h-full relative overflow-hidden" : "flex h-full relative"}>
+      <div
+        className={
+          isFullRiskStyle
+            ? "h-full flex flex-col items-center justify-center px-7 py-8 relative z-15"
+            : "flex-grow flex flex-col items-center justify-center p-8 relative z-15"
+        }
+      >
         <PlayRetroGrid
           className="absolute inset-y-0 left-0 pointer-events-none"
           style={{ right: "calc(-1 * var(--ad-rail-width, 0px))" }}
@@ -67,7 +76,13 @@ export function PlayTab() {
           className="absolute top-6 left-6 z-10"
         /> */}
 
-        <div className="relative z-10">
+        <div
+          className={
+            isFullRiskStyle
+              ? "relative z-10 w-full h-full flex items-center justify-center"
+              : "relative z-10"
+          }
+        >
           {profilesError && !loading && (
             <ErrorMessage
               message={profilesError || t("common.unknown_error")}
@@ -82,15 +97,17 @@ export function PlayTab() {
             }
             onLaunchVersionChange={handleVersionChange}
             launchButtonVersions={versions}
-            className=""
+            className={isFullRiskStyle ? "w-full max-w-[1120px]" : ""}
             outline={PLAY_RIG_OUTLINE}
           />
         </div>
       </div>
 
-      <RailPanel>
-        <NewsSection />
-      </RailPanel>
+      {isFullRiskStyle && (
+        <RailPanel>
+          <NewsSection />
+        </RailPanel>
+      )}
     </div>
   );
 }

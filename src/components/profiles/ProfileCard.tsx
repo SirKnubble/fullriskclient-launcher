@@ -19,6 +19,7 @@ import { cn } from "../../lib/utils";
 import { useTranslation } from "react-i18next";
 import { useLaunchStateStore } from "../../store/launch-state-store";
 import { parseErrorMessage } from "../../utils/error-utils";
+import { shareProfile } from "../../services/profile-share-service";
 
 interface ProfileCardProps {
   profile: Profile;
@@ -285,6 +286,15 @@ export function ProfileCard({
     });
   };
 
+  const handleShareProfile = async () => {
+    const result = await toast.promise(shareProfile(profile, 24), {
+      loading: "Creating share code...",
+      success: (share) => `Share code: ${share.code}`,
+      error: (err) => `Failed to create share code: ${parseErrorMessage(err)}`,
+    });
+    await navigator.clipboard?.writeText(result.code).catch(() => undefined);
+  };
+
   const handleRepairFromContextMenu = async () => {
     if (!profile?.id) {
       toast.error(t("profiles.errors.id_missing_repair"));
@@ -486,6 +496,7 @@ export function ProfileCard({
         onDuplicate={handleDuplicateFromContextMenu}
         onOpenFolder={handleOpenFolder}
         onCreateDesktopShortcut={handleCreateDesktopShortcut}
+        onShare={handleShareProfile}
         onExport={handleExportFromContextMenu}
         onOpenSettings={onEdit}
         onRepair={handleRepairFromContextMenu}

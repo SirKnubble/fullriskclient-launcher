@@ -12,6 +12,9 @@ import { useProfileSettingsStore } from "../store/profile-settings-store";
 import { useProfileStore } from "../store/profile-store";
 import { openProfileFolder } from "../utils/open-profile-folder";
 import { logError } from "../utils/logging-utils";
+import { shareProfile } from "../services/profile-share-service";
+import { createProfileDesktopShortcut } from "../services/profile-service";
+import { toast } from "react-hot-toast";
 
 interface ProfileMenuActions {
   onDelete: (profile: Profile) => void;
@@ -65,6 +68,31 @@ export function useProfileMenuItems(profile: Profile, actions: ProfileMenuAction
       icon: "solar:download-bold",
       onClick: () =>
         showOnce("export-profile", (close) => <ExportProfileModal profile={profile} isOpen={true} onClose={close} />),
+    },
+    {
+      id: "share",
+      label: "Share",
+      icon: "solar:share-bold",
+      onClick: async () => {
+        const result = await toast.promise(shareProfile(profile, 24), {
+          loading: "Creating share code...",
+          success: (share) => `Share code: ${share.code}`,
+          error: (error) => error instanceof Error ? error.message : String(error),
+        });
+        await navigator.clipboard?.writeText(result.code).catch(() => undefined);
+      },
+    },
+    {
+      id: "desktop-shortcut",
+      label: "Shortcut to Desktop",
+      icon: "solar:link-bold",
+      onClick: async () => {
+        await toast.promise(createProfileDesktopShortcut(profile.id), {
+          loading: "Creating desktop shortcut...",
+          success: "Desktop shortcut created",
+          error: (error) => error instanceof Error ? error.message : String(error),
+        });
+      },
     },
     ...(profile.modpack_info?.source
       ? [

@@ -47,6 +47,8 @@ export function PlayerActionsDisplay({
 }: PlayerActionsDisplayProps) {
   const { t } = useTranslation();
   const accentColor = useThemeStore((state) => state.accentColor);
+  const uiStylePreset = useThemeStore((state) => state.uiStylePreset);
+  const isFullRiskStyle = uiStylePreset === "fullrisk";
   const featureMode = useThemeStore((state) => state.featureMode);
   const setFeatureMode = useThemeStore((state) => state.setFeatureMode);
   const navigate = useNavigate();
@@ -86,7 +88,25 @@ export function PlayerActionsDisplay({
   const selectedVersionLabel = launchButtonVersions.find(v => v.id === launchButtonDefaultVersion)?.label;
 
   return (
-    <div className={cn("flex flex-col items-center", className)}>
+    <div
+      className={cn(
+        isFullRiskStyle
+          ? "relative flex h-full flex-col items-center justify-center"
+          : "flex flex-col items-center",
+        className,
+      )}
+    >
+      {isFullRiskStyle && (
+        <div
+          className="pointer-events-none absolute inset-0 fullrisk-outline z-0"
+          style={{
+            margin: "clamp(18px, 3vh, 34px) clamp(18px, 3vw, 34px)",
+            borderColor: `${accentColor.value}80`,
+            borderWidth: "6px",
+            boxShadow: `0 0 0 1px ${accentColor.value}20, inset 0 0 18px ${accentColor.value}12`,
+          }}
+        />
+      )}
 
       {displayMode === 'logo' ? (
         <img
@@ -110,7 +130,12 @@ export function PlayerActionsDisplay({
           <>
             {/* Featured Server Toggle - above the launch button */}
             <div
-              className={`absolute left-0 right-0 flex justify-center px-4 z-30 transition-all duration-300 ${featureMode ? 'bottom-32' : 'bottom-24'}`}
+              className={`absolute left-0 right-0 flex justify-center px-4 z-30 transition-all duration-300 ${
+                isFullRiskStyle
+                  ? featureMode ? "bottom-28" : "bottom-20"
+                  : featureMode ? "bottom-32" : "bottom-24"
+              }`}
+              style={isFullRiskStyle ? { transform: "translateY(64px)" } : undefined}
             >
               <button
                 onClick={handleTopToggle}
@@ -126,7 +151,12 @@ export function PlayerActionsDisplay({
                   : FEATURED_SERVER.name}
               </button>
             </div>
-            <div className={`absolute left-0 right-0 flex justify-center px-4 bottom-2`}>
+            <div
+              className={`absolute left-0 right-0 flex justify-center px-4 ${
+                isFullRiskStyle ? "-bottom-2" : "bottom-2"
+              }`}
+              style={isFullRiskStyle ? { transform: "translateY(64px)" } : undefined}
+            >
               {featureMode ? (
                 <ServerLaunchCard
                   serverAddress={FEATURED_SERVER.address}
@@ -141,9 +171,9 @@ export function PlayerActionsDisplay({
                     onVersionChange={onLaunchVersionChange}
                     versions={launchButtonVersions}
                     selectedVersionLabel={selectedVersionLabel}
-                    mainButtonWidth="w-80"
-                    maxWidth="400px"
-                    mainButtonHeight="h-20"
+                    mainButtonWidth={isFullRiskStyle ? "w-[420px]" : "w-80"}
+                    maxWidth={isFullRiskStyle ? "520px" : "400px"}
+                    mainButtonHeight={isFullRiskStyle ? "h-[88px]" : "h-20"}
                   />
                 </div>
               )}

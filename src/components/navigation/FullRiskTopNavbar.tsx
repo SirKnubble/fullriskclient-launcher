@@ -3,6 +3,10 @@
 import { NotificationBell } from "../header/NotificationBell";
 import { useThemeStore } from "../../store/useThemeStore";
 import { useMinecraftAuthStore } from "../../store/minecraft-auth-store";
+import { Icon } from "@iconify/react";
+import { useClipsStore } from "../../store/clips-store";
+import { useNavigate } from "react-router-dom";
+import { McRealButton } from "../header/McRealButton";
 
 interface FullRiskTopNavbarProps {
   items: Array<{ id: string; label: string }>;
@@ -17,6 +21,8 @@ export function FullRiskTopNavbar({
 }: FullRiskTopNavbarProps) {
   const { activeAccount } = useMinecraftAuthStore();
   const accentColor = useThemeStore((state) => state.accentColor);
+  const clipsEnabled = useClipsStore((state) => state.enabled);
+  const navigate = useNavigate();
   const renderNavButton = (
     item: { id: string; label: string },
     showDivider: boolean,
@@ -64,11 +70,30 @@ export function FullRiskTopNavbar({
     >
       <div className="relative h-full w-full" data-tauri-drag-region>
         <div
-          className="absolute inset-0 flex items-center justify-center px-24"
+          className="absolute inset-0 grid h-full items-center"
+          style={{ gridTemplateColumns: "max-content minmax(0, 1fr)" }}
           data-tauri-drag-region
         >
+          <div className="ml-8 flex h-10 items-center justify-center gap-0 rounded-sm bg-black/15 px-1 shadow-[0_3px_0_rgba(0,0,0,0.18)]">
+            {clipsEnabled && (
+              <button
+                type="button"
+                onClick={() => navigate("/clips")}
+                className="flex h-10 w-10 items-center justify-center text-white/70 hover:text-white"
+                aria-label="Clips"
+              >
+                <Icon icon="solar:videocamera-record-bold" className="h-5 w-5" />
+              </button>
+            )}
+            <div className="[&>button]:p-0 [&>button]:h-10 [&>button]:w-10 [&>button]:flex [&>button]:items-center [&>button]:justify-center">
+              <McRealButton />
+            </div>
+            <div className="[&>button]:p-0 [&>button]:h-10 [&>button]:w-10 [&>button]:flex [&>button]:items-center [&>button]:justify-center">
+              <NotificationBell />
+            </div>
+          </div>
           <div
-            className="flex items-center justify-center gap-0"
+            className="flex h-full items-center justify-center gap-0 -translate-x-2"
             data-tauri-drag-region
           >
             {items.map((item, index) =>
@@ -77,11 +102,6 @@ export function FullRiskTopNavbar({
           </div>
         </div>
 
-        <div className="absolute right-8 top-1/2 flex -translate-y-1/2 items-center justify-end">
-          <div className="flex h-10 w-10 items-center justify-center rounded-sm bg-black/15 shadow-[0_3px_0_rgba(0,0,0,0.18)]">
-            <NotificationBell />
-          </div>
-        </div>
       </div>
     </div>
   );

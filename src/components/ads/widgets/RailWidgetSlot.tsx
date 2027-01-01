@@ -32,7 +32,7 @@ const WIDGETS: RailWidget[] = [
 const readActiveIndex = () =>
   readStored(ACTIVE_KEY, (raw) => Math.max(0, WIDGETS.findIndex((widget) => widget.id === raw)), 0);
 
-export function RailWidgetSlot({ width, height }: { width: number; height: number }) {
+export function RailWidgetSlot({ width, height }: { width: number; height?: number }) {
   const { t } = useTranslation();
   const accent = useThemeStore((state) => state.accentColor.value);
   const [index, setIndex] = useState(readActiveIndex);
@@ -45,7 +45,10 @@ export function RailWidgetSlot({ width, height }: { width: number; height: numbe
   };
 
   return (
-    <div className="group/slot shrink-0 flex flex-col pt-2 border-t border-white/10" style={{ width, height }}>
+    <div
+      className="group/slot min-h-0 flex-1 flex flex-col pt-2 border-t border-white/10"
+      style={{ width, ...(height ? { height } : {}) }}
+    >
       <div className="flex items-center gap-1 h-7 shrink-0" onWheel={(e) => step(e.deltaY > 0 ? 1 : -1)}>
         <button onClick={() => step(1)} className="flex-1 min-w-0 flex items-center gap-2 text-left">
           <Icon icon={icon} className="w-3.5 h-3.5 shrink-0" style={{ color: accent }} />

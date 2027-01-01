@@ -246,6 +246,12 @@ interface ThemeState {
   modSource: ModPlatform;
   setModSource: (source: ModPlatform) => void;
   // News section width
+  newsSectionWidth: number;
+  setNewsSectionWidth: (width: number) => void;
+  newsSectionHeight: number;
+  setNewsSectionHeight: (height: number) => void;
+  newsSectionCollapsed: boolean;
+  setNewsSectionCollapsed: (collapsed: boolean) => void;
   // Featured HugoSMP card on Play tab
   featureMode: boolean;
   setFeatureMode: (enabled: boolean) => void;
@@ -290,6 +296,9 @@ export const useThemeStore = create<ThemeState>()(
       // Mod source selection - defaults
       modSource: ModPlatform.Modrinth,
       // News section width - defaults
+      newsSectionWidth: 375,
+      newsSectionHeight: 520,
+      newsSectionCollapsed: false,
       // Featured HugoSMP card - defaults
       featureMode: false,
       // Language - defaults
@@ -474,6 +483,17 @@ export const useThemeStore = create<ThemeState>()(
       },
 
       // News section width
+      setNewsSectionWidth: (width: number) => {
+        set({ newsSectionWidth: Math.max(120, Math.min(520, width)) });
+      },
+
+      setNewsSectionHeight: (height: number) => {
+        set({ newsSectionHeight: Math.max(360, Math.min(720, height)) });
+      },
+
+      setNewsSectionCollapsed: (collapsed: boolean) => {
+        set({ newsSectionCollapsed: collapsed });
+      },
 
       // Featured HugoSMP card
       setFeatureMode: (enabled: boolean) => {

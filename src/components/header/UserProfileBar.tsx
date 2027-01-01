@@ -19,6 +19,7 @@ import { translateApiError } from "../../utils/nrc-error-translations";
 import { NotificationBell } from "./NotificationBell";
 import { McRealButton } from "./McRealButton";
 import { openFriendsWindow } from "../../services/friends-window-service";
+import { useThemeStore } from "../../store/useThemeStore";
 
 interface UserProfileBarProps {
   className?: string;
@@ -34,6 +35,7 @@ export function UserProfileBar({ className }: UserProfileBarProps) {
   const [_, setMounted] = useState(false);
   const { openModal: openSocialsModal } = useSocialsModalStore();
   const friendsUnread = useFriendsUnreadCount();
+  const isFullRiskStyle = useThemeStore((state) => state.uiStylePreset === "fullrisk");
 
   useEffect(() => {
     setMounted(true);
@@ -74,9 +76,8 @@ export function UserProfileBar({ className }: UserProfileBarProps) {
   return (
     <div className={cn("relative flex items-center gap-3", className)}>
       <div className="profile-bar-container flex min-w-0 items-center gap-2">
-        <McRealButton />
-        <NotificationBell />
-        <RunningInstancesIndicator className="min-w-28 shrink-[9999]" />
+        {!isFullRiskStyle && <NotificationBell />}
+        <RunningInstancesIndicator className={cn("min-w-28 shrink-[9999]", isFullRiskStyle && "mr-4")} />
 
         <div ref={profileButtonRef} className="min-w-0">
           <CurrentAccountDisplay

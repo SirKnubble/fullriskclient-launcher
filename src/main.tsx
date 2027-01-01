@@ -17,7 +17,7 @@ disableBackdropBlurOnLinux();
 
 const render = () => ReactDOM.createRoot(document.getElementById("root") as HTMLElement).render(
   <I18nextProvider i18n={i18n}>
-    <RouterProvider router={router} useTransitions={false} />
+    <RouterProvider router={router} />
   </I18nextProvider>,
 );
 
