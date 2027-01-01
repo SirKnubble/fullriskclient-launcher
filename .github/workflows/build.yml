@@ -84,8 +84,8 @@ jobs:
       - name: install dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev patchelf libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev libpulse-dev
-          pkg-config --modversion gstreamer-1.0 gstreamer-app-1.0
+          sudo apt-get remove -y libunwind-14-dev || true
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev patchelf libunwind-dev libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev libpulse-dev
 
       - name: setup Java
         uses: actions/setup-java@v4
@@ -163,7 +163,8 @@ jobs:
         if: matrix.os == 'ubuntu-22.04'
         run: |
           sudo apt-get update
-          sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev patchelf rpm flatpak flatpak-builder libfuse2 libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev libpulse-dev
+          sudo apt-get remove -y libunwind-14-dev || true
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev patchelf rpm flatpak flatpak-builder libfuse2 libunwind-dev libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev libpulse-dev
           sudo apt-get install -y snapcraft
 
       - name: Setup Node
